@@ -1,38 +1,74 @@
-from datetime import date, datetime
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from datetime import date, datetime, time, timedelta
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import and_, delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
-from app.core.exceptions import ClassroomConflictError, ResourceNotFoundError, ValidationError
+from app.core.config import settings
+from app.core.database import SessionLocal, get_db
+from app.core.exceptions import (
+    ClassroomConflictError,
+    PermissionDeniedError,
+    ResourceNotFoundError,
+    ValidationError,
+)
+from app.core.rate_limit import enforce_agent_rate_limit
+from app.core.security import ActorContext, get_current_actor, require_admin
 from app.models.domain import (
     AgentActionDraft,
     ClassSession,
     Classroom,
+    ClassroomReservation,
     SessionRecord,
+    SettlementBill,
     Student,
     Teacher,
+    TeacherPayout,
 )
 from app.schemas.dto import (
+    AgentResumeRequest,
     AttendanceSubmit,
     ChatRequest,
+    ClassroomCreate,
     ClassroomOut,
+    ClassroomUpdate,
     DisruptionRequest,
     DraftDecision,
     DropInCreate,
     ReservationCreate,
+    ScheduleOptimizeRequest,
+    SessionCancelRequest,
     SessionCreate,
     SettlementRequest,
+    StudentCreate,
+    StudentOut,
+    StudentUpdate,
+    TeacherCreate,
+    TeacherOut,
+    TeacherUpdate,
 )
 from app.services.attendance_service import (
     enroll_drop_in_student,
     get_pending_catchups_for_session,
     submit_session_attendance,
 )
+from app.services.audit_service import (
+    get_llm_observability_metrics,
+    list_audit_logs,
+    record_audit_log,
+)
 from app.services.billing_service import (
     generate_student_settlement_bill,
     generate_teacher_payout,
     get_student_billing_preview,
+    list_all_pending_catchups,
+    list_student_bills,
+    list_teacher_payouts,
+    mark_student_bill_paid,
+    mark_teacher_payout_paid,
+    void_student_settlement_bill,
+    void_teacher_payout,
 )
 from app.services.disruption_service import (
     commit_action_draft,
@@ -40,23 +76,70 @@ from app.services.disruption_service import (
     generate_reschedule_options,
 )
 from app.services.reservation_service import (
+    cancel_scheduled_session,
     create_reservation,
+    create_scheduled_session,
     find_available_classrooms,
     get_daily_classroom_timeline,
+    query_daily_classroom_availability_slots,
     set_classroom_ac_status,
 )
-from app.services.scheduling_solver import validate_meal_and_operating_hours
+from app.services.scheduling_solver import solve_daily_schedule_with_db
 
 router = APIRouter(prefix="/api/v1", tags=["tutor-ops"])
 
 
+def _serialize_session(s: ClassSession) -> dict:
+    tz = settings.tz
+    return {
+        "id": s.id,
+        "session_id": s.id,
+        "subject": s.subject,
+        "class_mode": s.class_mode,
+        "status": s.status,
+        "teacher_id": s.teacher_id,
+        "teacher_name": s.teacher.name if s.teacher else "",
+        "teacher_tier": s.teacher.tier if s.teacher else "",
+        "classroom_id": s.classroom_id,
+        "classroom_code": s.classroom.code if s.classroom else "",
+        "suite_name": s.classroom.suite_name if s.classroom else "",
+        "start_time": s.start_time.astimezone(tz).isoformat(),
+        "end_time": s.end_time.astimezone(tz).isoformat(),
+        "time_window": f"{s.start_time.astimezone(tz).strftime('%H:%M')}-{s.end_time.astimezone(tz).strftime('%H:%M')}",
+        "date": s.start_time.astimezone(tz).strftime("%Y-%m-%d"),
+        "requires_multimedia": s.requires_multimedia,
+        "topic_taught": s.topic_taught,
+        "teacher_payout_snapshot": str(s.teacher_payout_snapshot),
+        "rounding_variance": str(s.rounding_variance),
+        "payout_id": s.payout_id,
+        "students": [
+            {
+                "record_id": r.id,
+                "student_id": r.student_id,
+                "student_name": r.student.name if r.student else "",
+                "enrollment_type": r.enrollment_type,
+                "attendance_status": r.attendance_status,
+                "billable_amount": str(r.billable_amount),
+                "catchup_status": r.catchup_status,
+                "missed_topic": r.missed_topic,
+                "bill_id": r.bill_id,
+            }
+            for r in s.records
+        ],
+    }
+
+
+# ==================== 1. 教室资产 CRUD 与可用性 ====================
 @router.get("/classrooms", response_model=list[ClassroomOut])
 def list_classrooms(db: Session = Depends(get_db)):
     return list(db.scalars(select(Classroom).order_by(Classroom.suite_name, Classroom.code)).all())
 
 
 @router.get("/classrooms/timeline")
-def daily_timeline(target_date: date = Query(default_factory=date.today), db: Session = Depends(get_db)):
+def daily_timeline(
+    target_date: date = Query(default_factory=date.today),
+    db: Session = Depends(get_db),
+):
     return {"date": str(target_date), "classrooms": get_daily_classroom_timeline(db, target_date)}
 
 
@@ -73,13 +156,368 @@ def query_available_classrooms(
     )
 
 
+@router.get("/classrooms/daily-availability")
+def query_daily_classroom_slots(
+    target_date: date = Query(default_factory=date.today),
+    min_capacity: int | None = None,
+    requires_multimedia: bool | None = None,
+    match_mode: str = "and",
+    period: str = "all",
+    db: Session = Depends(get_db),
+):
+    return query_daily_classroom_availability_slots(
+        db,
+        target_date=target_date,
+        min_capacity=min_capacity,
+        requires_multimedia=requires_multimedia,
+        match_mode=match_mode,
+        period=period,
+    )
+
+
+@router.post("/classrooms", response_model=ClassroomOut)
+def create_classroom(
+    payload: ClassroomCreate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    existing = db.scalar(select(Classroom).where(Classroom.code == payload.code))
+    if existing:
+        raise ClassroomConflictError(f"教室编号 {payload.code} 已存在")
+
+    room = Classroom(**payload.model_dump())
+    db.add(room)
+    db.flush()
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="classroom.create",
+        resource_type="classroom",
+        resource_id=room.id,
+        summary=f"新增教室 {room.code}（{room.suite_name}，容量 {room.capacity} 人）",
+        detail=payload.model_dump(),
+    )
+    db.commit()
+    db.refresh(room)
+    return room
+
+
+@router.put("/classrooms/{classroom_id}", response_model=ClassroomOut)
+@router.patch("/classrooms/{classroom_id}", response_model=ClassroomOut)
+def update_classroom(
+    classroom_id: int,
+    payload: ClassroomUpdate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    room = db.get(Classroom, classroom_id)
+    if not room:
+        raise ResourceNotFoundError(f"教室 ID={classroom_id} 不存在")
+
+    updates = payload.model_dump(exclude_unset=True)
+    if "code" in updates and updates["code"] != room.code:
+        dup = db.scalar(select(Classroom).where(Classroom.code == updates["code"]))
+        if dup:
+            raise ClassroomConflictError(f"教室编号 {updates['code']} 已存在")
+
+    for k, v in updates.items():
+        setattr(room, k, v)
+
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="classroom.update",
+        resource_type="classroom",
+        resource_id=room.id,
+        summary=f"修改教室 {room.code} 配置",
+        detail=updates,
+    )
+    db.commit()
+    db.refresh(room)
+    return room
+
+
+@router.delete("/classrooms/{classroom_id}")
+def delete_classroom(
+    classroom_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    room = db.get(Classroom, classroom_id)
+    if not room:
+        raise ResourceNotFoundError(f"教室 ID={classroom_id} 不存在")
+
+    has_session = db.scalar(
+        select(ClassSession.id).where(ClassSession.classroom_id == classroom_id).limit(1)
+    )
+    has_active_res = db.scalar(
+        select(ClassroomReservation.id)
+        .where(
+            and_(
+                ClassroomReservation.classroom_id == classroom_id,
+                ClassroomReservation.status == "active",
+            )
+        )
+        .limit(1)
+    )
+    if has_session or has_active_res:
+        raise ValidationError(
+            f"教室 {room.code} 存在关联的排课记录或有效占用，无法直接物理删除"
+        )
+
+    db.execute(delete(ClassroomReservation).where(ClassroomReservation.classroom_id == classroom_id))
+    code = room.code
+    db.delete(room)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="classroom.delete",
+        resource_type="classroom",
+        resource_id=classroom_id,
+        summary=f"删除教室 {code}",
+    )
+    db.commit()
+    return {"deleted": True, "classroom_id": classroom_id, "code": code}
+
+
 @router.patch("/classrooms/{classroom_code}/ac-status", response_model=ClassroomOut)
-def update_ac_status(classroom_code: str, ac_status: str, db: Session = Depends(get_db)):
-    return set_classroom_ac_status(db, classroom_code, ac_status)
+def update_ac_status(
+    classroom_code: str,
+    ac_status: str,
+    actor: ActorContext = Depends(get_current_actor),
+    db: Session = Depends(get_db),
+):
+    room = set_classroom_ac_status(db, classroom_code, ac_status)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="classroom.ac_status",
+        resource_type="classroom",
+        resource_id=room.id,
+        summary=f"更新教室 {room.code} 空调状态为 {ac_status}",
+        detail={"classroom_code": room.code, "ac_status": ac_status},
+        auto_commit=True,
+    )
+    return room
 
 
+# ==================== 2. 老师档案 CRUD ====================
+@router.get("/teachers", response_model=list[TeacherOut])
+def list_teachers(db: Session = Depends(get_db)):
+    return list(db.scalars(select(Teacher).order_by(Teacher.id)).all())
+
+
+@router.get("/teachers/{teacher_id}", response_model=TeacherOut)
+def get_teacher(teacher_id: int, db: Session = Depends(get_db)):
+    teacher = db.get(Teacher, teacher_id)
+    if not teacher:
+        raise ResourceNotFoundError(f"老师 ID={teacher_id} 不存在")
+    return teacher
+
+
+@router.post("/teachers", response_model=TeacherOut)
+def create_teacher(
+    payload: TeacherCreate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    teacher = Teacher(**payload.model_dump())
+    db.add(teacher)
+    db.flush()
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="teacher.create",
+        resource_type="teacher",
+        resource_id=teacher.id,
+        summary=f"新增老师 {teacher.name}（{teacher.subject} / {teacher.tier}）",
+        detail=payload.model_dump(),
+    )
+    db.commit()
+    db.refresh(teacher)
+    return teacher
+
+
+@router.put("/teachers/{teacher_id}", response_model=TeacherOut)
+@router.patch("/teachers/{teacher_id}", response_model=TeacherOut)
+def update_teacher(
+    teacher_id: int,
+    payload: TeacherUpdate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    teacher = db.get(Teacher, teacher_id)
+    if not teacher:
+        raise ResourceNotFoundError(f"老师 ID={teacher_id} 不存在")
+
+    updates = payload.model_dump(exclude_unset=True)
+    for k, v in updates.items():
+        setattr(teacher, k, v)
+
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="teacher.update",
+        resource_type="teacher",
+        resource_id=teacher.id,
+        summary=f"更新老师 {teacher.name} 档案与课酬配置",
+        detail=updates,
+    )
+    db.commit()
+    db.refresh(teacher)
+    return teacher
+
+
+@router.delete("/teachers/{teacher_id}")
+def delete_teacher(
+    teacher_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    teacher = db.get(Teacher, teacher_id)
+    if not teacher:
+        raise ResourceNotFoundError(f"老师 ID={teacher_id} 不存在")
+
+    has_session = db.scalar(
+        select(ClassSession.id).where(ClassSession.teacher_id == teacher_id).limit(1)
+    )
+    has_payout = db.scalar(
+        select(TeacherPayout.id).where(TeacherPayout.teacher_id == teacher_id).limit(1)
+    )
+    if has_session or has_payout:
+        raise ValidationError(f"老师 {teacher.name} 已有关联排课或课酬结算单，无法删除")
+
+    name = teacher.name
+    db.delete(teacher)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="teacher.delete",
+        resource_type="teacher",
+        resource_id=teacher_id,
+        summary=f"删除老师档案 {name}",
+    )
+    db.commit()
+    return {"deleted": True, "teacher_id": teacher_id, "name": name}
+
+
+# ==================== 3. 学生档案 CRUD ====================
+@router.get("/students", response_model=list[StudentOut])
+def list_students(db: Session = Depends(get_db)):
+    return list(db.scalars(select(Student).order_by(Student.id)).all())
+
+
+@router.get("/students/{student_id}", response_model=StudentOut)
+def get_student(student_id: int, db: Session = Depends(get_db)):
+    student = db.get(Student, student_id)
+    if not student:
+        raise ResourceNotFoundError(f"学生 ID={student_id} 不存在")
+    return student
+
+
+@router.post("/students", response_model=StudentOut)
+def create_student(
+    payload: StudentCreate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    student = Student(**payload.model_dump())
+    db.add(student)
+    db.flush()
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="student.create",
+        resource_type="student",
+        resource_id=student.id,
+        summary=f"新增学生 {student.name}（{student.grade_level}）",
+        detail=payload.model_dump(),
+    )
+    db.commit()
+    db.refresh(student)
+    return student
+
+
+@router.put("/students/{student_id}", response_model=StudentOut)
+@router.patch("/students/{student_id}", response_model=StudentOut)
+def update_student(
+    student_id: int,
+    payload: StudentUpdate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    student = db.get(Student, student_id)
+    if not student:
+        raise ResourceNotFoundError(f"学生 ID={student_id} 不存在")
+
+    updates = payload.model_dump(exclude_unset=True)
+    for k, v in updates.items():
+        setattr(student, k, v)
+
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="student.update",
+        resource_type="student",
+        resource_id=student.id,
+        summary=f"更新学生 {student.name} 档案",
+        detail=updates,
+    )
+    db.commit()
+    db.refresh(student)
+    return student
+
+
+@router.delete("/students/{student_id}")
+def delete_student(
+    student_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    student = db.get(Student, student_id)
+    if not student:
+        raise ResourceNotFoundError(f"学生 ID={student_id} 不存在")
+
+    has_rec = db.scalar(
+        select(SessionRecord.id).where(SessionRecord.student_id == student_id).limit(1)
+    )
+    has_bill = db.scalar(
+        select(SettlementBill.id).where(SettlementBill.student_id == student_id).limit(1)
+    )
+    if has_rec or has_bill:
+        raise ValidationError(f"学生 {student.name} 已有关联上课记录或结算账单，无法删除")
+
+    name = student.name
+    db.delete(student)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="student.delete",
+        resource_type="student",
+        resource_id=student_id,
+        summary=f"删除学生档案 {name}",
+    )
+    db.commit()
+    return {"deleted": True, "student_id": student_id, "name": name}
+
+
+# ==================== 4. 教室外租、排课与 OR-Tools 全局优化 ====================
 @router.post("/reservations")
-def create_external_or_maintenance_reservation(payload: ReservationCreate, db: Session = Depends(get_db)):
+def create_external_or_maintenance_reservation(
+    payload: ReservationCreate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     res = create_reservation(
         db,
         classroom_id=payload.classroom_id,
@@ -88,75 +526,214 @@ def create_external_or_maintenance_reservation(payload: ReservationCreate, db: S
         end_time=payload.end_time,
         note=payload.note,
     )
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="reservation.create",
+        resource_type="classroom_reservation",
+        resource_id=res.id,
+        summary=f"登记教室占用 #{res.id} ({payload.reserve_type})",
+        detail=payload.model_dump(mode="json"),
+        auto_commit=True,
+    )
     return {"id": res.id, "status": res.status, "reserve_type": res.reserve_type}
 
 
-@router.post("/sessions")
-def create_class_session(payload: SessionCreate, db: Session = Depends(get_db)):
-    validate_meal_and_operating_hours(payload.start_time, payload.end_time)
-
-    teacher = db.get(Teacher, payload.teacher_id)
-    classroom = db.get(Classroom, payload.classroom_id)
-    if not teacher or not classroom:
-        raise ResourceNotFoundError("老师或教室不存在")
-    if len(payload.student_ids) > classroom.capacity:
-        raise ClassroomConflictError(f"教室 {classroom.code} 容量 {classroom.capacity} 不足")
-    if payload.requires_multimedia and not classroom.has_multimedia:
-        raise ValidationError(f"教室 {classroom.code} 没有多媒体投屏设备")
-
-    # 校验老师时间冲突
-    teacher_conflict = db.scalar(
-        select(ClassSession).where(
-            ClassSession.teacher_id == payload.teacher_id,
-            ClassSession.status != "cancelled",
-            ClassSession.start_time < payload.end_time,
-            ClassSession.end_time > payload.start_time,
-        )
+@router.delete("/reservations/{reservation_id}")
+def release_external_or_maintenance_reservation(
+    reservation_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    res = db.get(ClassroomReservation, reservation_id)
+    if not res:
+        raise ResourceNotFoundError(f"占用记录 ID={reservation_id} 不存在")
+    if res.reserve_type == "session":
+        raise ValidationError("排课关联的教室占用请通过取消课次或调课接口释放")
+    res.status = "released"
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="reservation.release",
+        resource_type="classroom_reservation",
+        resource_id=res.id,
+        summary=f"释放教室外部出租/维修占用 #{res.id}",
     )
-    if teacher_conflict:
-        raise ClassroomConflictError(f"老师 {teacher.name} 在该时段已有课次 ID={teacher_conflict.id}")
+    db.commit()
+    return {"id": res.id, "status": "released"}
 
-    session = ClassSession(
+
+@router.get("/sessions")
+def list_sessions(
+    target_date: date | None = None,
+    teacher_id: int | None = None,
+    status: str | None = None,
+    db: Session = Depends(get_db),
+):
+    tz = settings.tz
+    stmt = select(ClassSession).order_by(ClassSession.start_time.asc())
+    if target_date is not None:
+        day_start = datetime.combine(target_date, time(0, 0), tzinfo=tz)
+        day_end = day_start + timedelta(days=1)
+        stmt = stmt.where(
+            and_(ClassSession.start_time >= day_start, ClassSession.start_time < day_end)
+        )
+    if teacher_id is not None:
+        stmt = stmt.where(ClassSession.teacher_id == teacher_id)
+    if status and status != "all":
+        stmt = stmt.where(ClassSession.status == status)
+    return [_serialize_session(s) for s in db.scalars(stmt).all()]
+
+
+@router.get("/sessions/{session_id}")
+def get_session_detail(session_id: int, db: Session = Depends(get_db)):
+    session = db.get(ClassSession, session_id)
+    if not session:
+        raise ResourceNotFoundError(f"课次 ID={session_id} 不存在")
+    return _serialize_session(session)
+
+
+@router.post("/sessions")
+def create_class_session(
+    payload: SessionCreate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    session = create_scheduled_session(
+        db,
         subject=payload.subject,
         class_mode=payload.class_mode,
         teacher_id=payload.teacher_id,
         classroom_id=payload.classroom_id,
         start_time=payload.start_time,
         end_time=payload.end_time,
+        student_ids=payload.student_ids,
         requires_multimedia=payload.requires_multimedia,
     )
-    db.add(session)
-    db.flush()
-
-    # PG GiST ExcludeConstraint 兜底防教室并发撞车
-    create_reservation(
+    record_audit_log(
         db,
-        classroom_id=payload.classroom_id,
-        reserve_type="session",
-        start_time=payload.start_time,
-        end_time=payload.end_time,
-        session_id=session.id,
-        note=f"{payload.subject} ({teacher.name})",
-        auto_commit=False,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="session.create",
+        resource_type="class_session",
+        resource_id=session.id,
+        summary=f"新建课次 #{session.id} {session.subject}（{session.teacher.name} / {session.classroom.code}）",
+        detail=payload.model_dump(mode="json"),
+        auto_commit=True,
     )
-
-    for sid in payload.student_ids:
-        db.add(SessionRecord(session_id=session.id, student_id=sid, enrollment_type="regular"))
-
-    db.commit()
-    db.refresh(session)
-    return {"session_id": session.id, "classroom": classroom.code, "teacher": teacher.name}
+    return {
+        "session_id": session.id,
+        "classroom": session.classroom.code,
+        "teacher": session.teacher.name,
+    }
 
 
+@router.post("/sessions/{session_id}/cancel")
+def cancel_class_session(
+    session_id: int,
+    payload: SessionCancelRequest | None = None,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    reason = payload.reason if payload else "教务取消排课"
+    session = cancel_scheduled_session(db, session_id=session_id, reason=reason)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="session.cancel",
+        resource_type="class_session",
+        resource_id=session.id,
+        summary=f"取消课次 #{session.id}（原因：{reason}）",
+        detail={"reason": reason},
+        auto_commit=True,
+    )
+    return {"session_id": session.id, "status": session.status}
+
+
+@router.post("/schedules/optimize")
+def optimize_daily_schedule(
+    payload: ScheduleOptimizeRequest,
+    request: Request,
+    actor: ActorContext = Depends(get_current_actor),
+    db: Session = Depends(get_db),
+):
+    if payload.commit and actor.role != "admin":
+        record_audit_log(
+            db,
+            actor_role=actor.role,
+            actor_name=actor.name,
+            action="rbac.denied",
+            resource_type="endpoint",
+            resource_id=f"{request.method} {request.url.path}",
+            summary="权限拦截：任课老师尝试直接落库 OR-Tools 批量排课",
+            auto_commit=True,
+        )
+        raise PermissionDeniedError("仅管理员(admin)可直接提交批量排课落库，老师请生成草案提交审批")
+
+    result = solve_daily_schedule_with_db(
+        db,
+        target_date=payload.target_date,
+        task_inputs=[t.model_dump() for t in payload.tasks],
+        commit=payload.commit,
+    )
+    if result["feasible"] and payload.create_draft and not payload.commit:
+        draft = create_action_draft(
+            db,
+            action_type="batch_schedule",
+            summary=f"OR-Tools 批量排课草案（{payload.target_date} 共 {len(result['assignments'])} 节课）",
+            payload={"target_date": str(payload.target_date), "assignments": result["assignments"]},
+            validation_report=result,
+        )
+        result["draft_id"] = draft.id
+
+    if result["feasible"] and (payload.commit or payload.create_draft):
+        record_audit_log(
+            db,
+            actor_role=actor.role,
+            actor_name=actor.name,
+            action="schedule.optimize_commit" if payload.commit else "schedule.optimize_draft",
+            resource_type="class_session",
+            resource_id=str(payload.target_date),
+            summary=f"OR-Tools 单日全局排课求解（{payload.target_date}，共 {len(result['assignments'])} 节，commit={payload.commit}）",
+            detail={"committed_session_ids": result["committed_session_ids"]},
+            auto_commit=True,
+        )
+    return result
+
+
+# ==================== 5. 插班、考勤、补进度与双边财务红线 ====================
 @router.post("/sessions/{session_id}/drop-in")
-def add_drop_in_student(session_id: int, payload: DropInCreate, db: Session = Depends(get_db)):
+def add_drop_in_student(
+    session_id: int,
+    payload: DropInCreate,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     rec = enroll_drop_in_student(db, session_id, payload.student_id)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="session.drop_in",
+        resource_type="session_record",
+        resource_id=rec.id,
+        summary=f"学生 ID={payload.student_id} 临时插班加入课次 #{session_id}",
+        auto_commit=True,
+    )
     return {"record_id": rec.id, "enrollment_type": rec.enrollment_type}
 
 
 @router.post("/sessions/{session_id}/attendance")
-def submit_attendance(session_id: int, payload: AttendanceSubmit, db: Session = Depends(get_db)):
-    return submit_session_attendance(
+def submit_attendance(
+    session_id: int,
+    payload: AttendanceSubmit,
+    actor: ActorContext = Depends(get_current_actor),
+    db: Session = Depends(get_db),
+):
+    res = submit_session_attendance(
         db,
         session_id=session_id,
         topic_taught=payload.topic_taught,
@@ -164,11 +741,35 @@ def submit_attendance(session_id: int, payload: AttendanceSubmit, db: Session = 
         caught_up_record_ids=payload.caught_up_record_ids,
         idempotency_key=payload.idempotency_key,
     )
+    if res.get("status") != "idempotent_replay":
+        record_audit_log(
+            db,
+            actor_role=actor.role,
+            actor_name=actor.name,
+            action="attendance.submit",
+            resource_type="class_session",
+            resource_id=session_id,
+            summary=f"提交课次 #{session_id} 考勤（实到 {res['attended_count']} 人，尾差 {res['rounding_variance']}）",
+            detail=res,
+            auto_commit=True,
+        )
+    return res
 
 
 @router.get("/sessions/{session_id}/pending-catchups")
 def list_pending_catchups(session_id: int, db: Session = Depends(get_db)):
-    return {"session_id": session_id, "pending_catchups": get_pending_catchups_for_session(db, session_id)}
+    return {
+        "session_id": session_id,
+        "pending_catchups": get_pending_catchups_for_session(db, session_id),
+    }
+
+
+@router.get("/catchups/pending")
+def list_institution_pending_catchups(
+    student_id: int | None = None,
+    db: Session = Depends(get_db),
+):
+    return {"pending_catchups": list_all_pending_catchups(db, student_id=student_id)}
 
 
 @router.get("/students/{student_id}/billing-preview")
@@ -182,34 +783,181 @@ def preview_student_billing(
 
 
 @router.post("/students/{student_id}/settlement")
-def settle_student(student_id: int, payload: SettlementRequest, db: Session = Depends(get_db)):
+def settle_student(
+    student_id: int,
+    payload: SettlementRequest,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     bill = generate_student_settlement_bill(db, student_id, payload.period_start, payload.period_end)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="bill.generate",
+        resource_type="settlement_bill",
+        resource_id=bill.id,
+        summary=f"生成学生 ID={student_id} 结算单 #{bill.id}（金额 {bill.total_amount} 元）",
+        detail={"total_amount": str(bill.total_amount), "period": f"{payload.period_start}~{payload.period_end}"},
+        auto_commit=True,
+    )
     return {
         "bill_id": bill.id,
         "attended_count": bill.attended_count,
         "leave_count": bill.leave_count,
         "total_amount": str(bill.total_amount),
+        "status": bill.status,
     }
 
 
+@router.get("/bills")
+def get_bills(
+    student_id: int | None = None,
+    status: str | None = None,
+    db: Session = Depends(get_db),
+):
+    return list_student_bills(db, student_id=student_id, status=status)
+
+
+@router.post("/bills/{bill_id}/pay")
+def pay_student_bill(
+    bill_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    bill = mark_student_bill_paid(db, bill_id)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="bill.pay",
+        resource_type="settlement_bill",
+        resource_id=bill.id,
+        summary=f"标记学生账单 #{bill.id} 已收款（{bill.total_amount} 元）",
+        auto_commit=True,
+    )
+    return {"bill_id": bill.id, "status": bill.status, "total_amount": str(bill.total_amount)}
+
+
+@router.post("/bills/{bill_id}/void")
+def void_student_bill(
+    bill_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    res = void_student_settlement_bill(db, bill_id)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="bill.void",
+        resource_type="settlement_bill",
+        resource_id=bill_id,
+        summary=f"红冲作废学生账单 #{bill_id}，释放 {res['released_record_count']} 条考勤计费明细",
+        detail=res,
+        auto_commit=True,
+    )
+    return res
+
+
 @router.post("/teachers/{teacher_id}/payout")
-def settle_teacher(teacher_id: int, payload: SettlementRequest, db: Session = Depends(get_db)):
+def settle_teacher(
+    teacher_id: int,
+    payload: SettlementRequest,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     payout = generate_teacher_payout(db, teacher_id, payload.period_start, payload.period_end)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="payout.generate",
+        resource_type="teacher_payout",
+        resource_id=payout.id,
+        summary=f"生成老师 ID={teacher_id} 课酬单 #{payout.id}（金额 {payout.total_payout} 元）",
+        detail={"total_payout": str(payout.total_payout)},
+        auto_commit=True,
+    )
     return {
         "payout_id": payout.id,
         "session_count": payout.session_count,
         "total_payout": str(payout.total_payout),
+        "status": payout.status,
     }
 
 
+@router.get("/payouts")
+def get_payouts(
+    teacher_id: int | None = None,
+    status: str | None = None,
+    db: Session = Depends(get_db),
+):
+    return list_teacher_payouts(db, teacher_id=teacher_id, status=status)
+
+
+@router.post("/payouts/{payout_id}/pay")
+def pay_teacher_payout(
+    payout_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    payout = mark_teacher_payout_paid(db, payout_id)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="payout.pay",
+        resource_type="teacher_payout",
+        resource_id=payout.id,
+        summary=f"标记老师课酬单 #{payout.id} 已发放（{payout.total_payout} 元）",
+        auto_commit=True,
+    )
+    return {
+        "payout_id": payout.id,
+        "status": payout.status,
+        "total_payout": str(payout.total_payout),
+    }
+
+
+@router.post("/payouts/{payout_id}/void")
+def void_teacher_payout_bill(
+    payout_id: int,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    res = void_teacher_payout(db, payout_id)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="payout.void",
+        resource_type="teacher_payout",
+        resource_id=payout_id,
+        summary=f"红冲作废老师课酬单 #{payout_id}，释放 {res['released_session_count']} 节课次关联",
+        detail=res,
+        auto_commit=True,
+    )
+    return res
+
+
+# ==================== 6. 应急重排、HITL 草案审批与真·LangGraph 流式 Agent ====================
 @router.post("/disruptions/propose")
-def propose_disruption_reschedule(payload: DisruptionRequest, db: Session = Depends(get_db)):
+def propose_disruption_reschedule(
+    payload: DisruptionRequest,
+    actor: ActorContext = Depends(get_current_actor),
+    db: Session = Depends(get_db),
+):
     report = generate_reschedule_options(
         db,
         session_id=payload.session_id,
         reason=payload.reason,
         preferred_period=payload.preferred_period,
         target_date=payload.target_date,
+        preferred_classroom_code=payload.preferred_classroom_code,
+        preferred_teacher_name=payload.preferred_teacher_name,
+        preferred_start_hour=payload.preferred_start_hour,
+        preferred_end_hour=payload.preferred_end_hour,
     )
     draft = create_action_draft(
         db,
@@ -217,6 +965,16 @@ def propose_disruption_reschedule(payload: DisruptionRequest, db: Session = Depe
         summary=f"课次#{payload.session_id} 突发调控草案（原因：{payload.reason}）",
         payload=payload.model_dump(mode="json"),
         validation_report=report,
+    )
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="draft.propose",
+        resource_type="agent_action_draft",
+        resource_id=draft.id,
+        summary=draft.summary,
+        auto_commit=True,
     )
     return {"draft_id": draft.id, "status": draft.status, "report": report}
 
@@ -230,9 +988,11 @@ def list_drafts(status: str = "pending", db: Session = Depends(get_db)):
     return [
         {
             "id": d.id,
+            "thread_id": d.thread_id,
             "action_type": d.action_type,
             "summary": d.summary,
             "status": d.status,
+            "payload": d.payload_json,
             "validation_report": d.validation_report_json,
             "created_at": d.created_at.isoformat() if d.created_at else None,
         }
@@ -241,22 +1001,182 @@ def list_drafts(status: str = "pending", db: Session = Depends(get_db)):
 
 
 @router.post("/drafts/{draft_id}/confirm")
-def confirm_draft(draft_id: str, payload: DraftDecision, db: Session = Depends(get_db)):
-    return commit_action_draft(db, draft_id, selected_option_index=payload.selected_option_index)
+async def confirm_draft(
+    draft_id: str,
+    payload: DraftDecision,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    from app.agent.graph import aresume_tutor_agent_approval
 
-
-@router.post("/drafts/{draft_id}/reject")
-def reject_draft(draft_id: str, db: Session = Depends(get_db)):
     draft = db.get(AgentActionDraft, draft_id)
     if not draft:
         raise ResourceNotFoundError(f"草案 ID={draft_id} 不存在")
+    linked_thread_id = draft.thread_id
+
+    res = commit_action_draft(db, draft_id, selected_option_index=payload.selected_option_index)
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="draft.confirm",
+        resource_type="agent_action_draft",
+        resource_id=draft_id,
+        summary=f"审批通过并执行草案 {draft_id[:8]} ({draft.action_type})",
+        detail={"selected_option_index": payload.selected_option_index},
+        auto_commit=True,
+    )
+    if linked_thread_id:
+        await aresume_tutor_agent_approval(
+            db,
+            thread_id=linked_thread_id,
+            action="confirm",
+            draft_id=draft_id,
+            selected_option_index=payload.selected_option_index,
+            already_committed=True,
+            commit_result=res,
+        )
+    return res
+
+
+@router.post("/drafts/{draft_id}/reject")
+async def reject_draft(
+    draft_id: str,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    from app.agent.graph import aresume_tutor_agent_approval
+
+    draft = db.get(AgentActionDraft, draft_id)
+    if not draft:
+        raise ResourceNotFoundError(f"草案 ID={draft_id} 不存在")
+    if draft.status != "pending":
+        raise ValidationError(f"草案当前状态为 {draft.status}，无法驳回")
+    linked_thread_id = draft.thread_id
     draft.status = "rejected"
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="draft.reject",
+        resource_type="agent_action_draft",
+        resource_id=draft_id,
+        summary=f"驳回写操作草案 {draft_id[:8]} ({draft.action_type})",
+    )
     db.commit()
+
+    if linked_thread_id:
+        await aresume_tutor_agent_approval(
+            db,
+            thread_id=linked_thread_id,
+            action="reject",
+            draft_id=draft_id,
+            already_committed=True,
+        )
     return {"draft_id": draft.id, "status": "rejected"}
 
 
-@router.post("/agent/chat")
-def agent_chat(payload: ChatRequest, db: Session = Depends(get_db)):
-    from app.agent.graph import run_tutor_agent
+@router.post("/agent/chat", dependencies=[Depends(enforce_agent_rate_limit)])
+async def agent_chat(
+    payload: ChatRequest,
+    _actor: ActorContext = Depends(get_current_actor),
+    db: Session = Depends(get_db),
+):
+    from app.agent.graph import arun_tutor_agent
 
-    return run_tutor_agent(db, user_message=payload.message, thread_id=payload.thread_id)
+    return await arun_tutor_agent(db, user_message=payload.message, thread_id=payload.thread_id)
+
+
+@router.post("/agent/chat/stream", dependencies=[Depends(enforce_agent_rate_limit)])
+async def agent_chat_stream(
+    payload: ChatRequest,
+    _actor: ActorContext = Depends(get_current_actor),
+):
+    from app.agent.graph import stream_tutor_agent_sse
+
+    async def event_generator():
+        db = SessionLocal()
+        try:
+            async for chunk in stream_tutor_agent_sse(
+                db, user_message=payload.message, thread_id=payload.thread_id
+            ):
+                yield chunk
+        finally:
+            db.close()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/agent/threads")
+def get_agent_threads(limit: int = 30, db: Session = Depends(get_db)):
+    from app.agent.graph import list_agent_threads
+
+    return {"threads": list_agent_threads(db, limit=limit)}
+
+
+@router.get("/agent/threads/{thread_id}/messages")
+def get_agent_thread_messages(thread_id: str, db: Session = Depends(get_db)):
+    from app.agent.graph import get_thread_conversation
+
+    return {"thread_id": thread_id, "messages": get_thread_conversation(db, thread_id)}
+
+
+@router.delete("/agent/threads/{thread_id}")
+def delete_agent_thread(thread_id: str, db: Session = Depends(get_db)):
+    from app.agent.graph import clear_thread_conversation
+
+    return clear_thread_conversation(db, thread_id)
+
+
+@router.post("/agent/threads/{thread_id}/resume")
+async def resume_agent_thread(
+    thread_id: str,
+    payload: AgentResumeRequest,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    from app.agent.graph import aresume_tutor_agent_approval
+
+    res = await aresume_tutor_agent_approval(
+        db,
+        thread_id=thread_id,
+        action=payload.action,
+        draft_id=payload.draft_id,
+        selected_option_index=payload.selected_option_index,
+    )
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action=f"agent.resume_{payload.action}",
+        resource_type="agent_thread",
+        resource_id=thread_id,
+        summary=f"通过 LangGraph Command(resume) 执行会话 {thread_id} 草案审批 ({payload.action})",
+        detail={"draft_id": payload.draft_id, "selected_option_index": payload.selected_option_index},
+        auto_commit=True,
+    )
+    return res
+
+
+# ==================== 7. 审计与 Agent 可观测性监控 ====================
+@router.get("/audit-logs")
+def get_audit_logs(
+    limit: int = 50,
+    action: str | None = None,
+    resource_type: str | None = None,
+    db: Session = Depends(get_db),
+):
+    return {"logs": list_audit_logs(db, limit=limit, action=action, resource_type=resource_type)}
+
+
+@router.get("/observability/llm-metrics")
+def get_llm_metrics(limit: int = 50, db: Session = Depends(get_db)):
+    return get_llm_observability_metrics(db, limit=limit)

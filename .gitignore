@@ -2,6 +2,10 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+*.egg-info/
 .env
 *.db
 .DS_Store
+UPGRADE_PLAN.md
+evals/latest_report.json
+.vscode/

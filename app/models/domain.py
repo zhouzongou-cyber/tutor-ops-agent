@@ -7,6 +7,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     Numeric,
@@ -23,7 +24,7 @@ from app.core.database import Base
 
 
 class Classroom(Base):
-    """4套房 8教室资产表"""
+    """套房教室资产表（默认 4套房 8教室，支持动态增删改）"""
     __tablename__ = "classrooms"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -73,6 +74,12 @@ class ClassSession(Base):
     topic_taught: Mapped[str | None] = mapped_column(String(255))
 
     teacher_payout_snapshot: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
+    rounding_variance: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2),
+        default=Decimal("0.00"),
+        server_default=text("0.00"),
+        nullable=False,
+    )
     payout_id: Mapped[int | None] = mapped_column(ForeignKey("teacher_payouts.id"))
 
     teacher: Mapped["Teacher"] = relationship()
@@ -81,6 +88,11 @@ class ClassSession(Base):
         back_populates="session",
         cascade="all, delete-orphan",
         foreign_keys="SessionRecord.session_id",
+    )
+
+    __table_args__ = (
+        Index("ix_class_sessions_start_status", "start_time", "status"),
+        Index("ix_class_sessions_teacher_start", "teacher_id", "start_time"),
     )
 
 
@@ -109,6 +121,33 @@ class ClassroomReservation(Base):
     )
 
 
+class PersonReservation(Base):
+    """
+    老师与学生时间区间占用表：
+    通过 PostgreSQL btree_gist + TSTZRANGE 半开区间排他约束，在数据库内核层杜绝同一老师或同一学生并发分身排课（含临时插班与调课）。
+    """
+    __tablename__ = "person_reservations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    person_type: Mapped[str] = mapped_column(String(16), nullable=False)  # teacher | student
+    person_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("class_sessions.id"))
+    time_range: Mapped[Range[datetime]] = mapped_column(TSTZRANGE, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)  # active | released
+    note: Mapped[str | None] = mapped_column(String(255))
+
+    __table_args__ = (
+        ExcludeConstraint(
+            ("person_type", "="),
+            ("person_id", "="),
+            ("time_range", "&&"),
+            where=text("status = 'active'"),
+            name="uq_person_reservation_no_overlap",
+            using="gist",
+        ),
+    )
+
+
 class SessionRecord(Base):
     """课次考勤、插班、动态计费与补进度追踪表"""
     __tablename__ = "session_records"
@@ -126,18 +165,19 @@ class SessionRecord(Base):
     caught_up_in_session_id: Mapped[int | None] = mapped_column(ForeignKey("class_sessions.id"))
 
     bill_id: Mapped[int | None] = mapped_column(ForeignKey("settlement_bills.id"))
-    idempotency_key: Mapped[str | None] = mapped_column(String(64), unique=True)
 
     session: Mapped["ClassSession"] = relationship(back_populates="records", foreign_keys=[session_id])
     student: Mapped["Student"] = relationship()
 
     __table_args__ = (
         UniqueConstraint("session_id", "student_id", name="uq_session_student"),
+        Index("ix_session_records_student_catchup", "student_id", "catchup_status"),
+        Index("ix_session_records_bill_id", "bill_id"),
     )
 
 
 class SettlementBill(Base):
-    """学生应收结算账单表"""
+    """学生应收结算账单表（status: unpaid | paid | void）"""
     __tablename__ = "settlement_bills"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -147,12 +187,14 @@ class SettlementBill(Base):
     attended_count: Mapped[int] = mapped_column(Integer, nullable=False)
     leave_count: Mapped[int] = mapped_column(Integer, nullable=False)
     total_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), default="unpaid", nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="unpaid", nullable=False)  # unpaid | paid | void
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    student: Mapped["Student"] = relationship()
 
 
 class TeacherPayout(Base):
-    """老师应付课酬结算单表"""
+    """老师应付课酬结算单表（status: unpaid | paid | void）"""
     __tablename__ = "teacher_payouts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -161,7 +203,22 @@ class TeacherPayout(Base):
     period_end: Mapped[date] = mapped_column(Date, nullable=False)
     session_count: Mapped[int] = mapped_column(Integer, nullable=False)
     total_payout: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), default="unpaid", nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="unpaid", nullable=False)  # unpaid | paid | void
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    teacher: Mapped["Teacher"] = relationship()
+
+
+class IdempotencyRecord(Base):
+    """独立请求幂等记录表：解耦业务明细表，保障高并发重试不重入"""
+    __tablename__ = "idempotency_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_type: Mapped[str | None] = mapped_column(String(32))
+    resource_id: Mapped[str | None] = mapped_column(String(64))
+    response_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -170,9 +227,68 @@ class AgentActionDraft(Base):
     __tablename__ = "agent_action_drafts"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    thread_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     action_type: Mapped[str] = mapped_column(String(32), nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     payload_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     validation_report_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)  # pending|confirmed|rejected
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_agent_drafts_thread_status", "thread_id", "status"),
+    )
+
+
+class AgentMessage(Base):
+    """Agent 多轮对话记忆持久化表（按 thread_id 隔离上下文）"""
+    __tablename__ = "agent_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)  # user | assistant | tool | system
+    content: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    tool_calls_json: Mapped[list | dict | None] = mapped_column(JSON, nullable=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    draft_ids_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_agent_messages_thread_id_id", "thread_id", "id"),
+    )
+
+
+class AuditLog(Base):
+    """关键操作审计日志表（排课、财务结算/红冲、草案审批、基础资料变更、越权拦截）"""
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor_role: Mapped[str] = mapped_column(String(24), nullable=False)
+    actor_name: Mapped[str | None] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    resource_id: Mapped[str | None] = mapped_column(String(64))
+    summary: Mapped[str] = mapped_column(String(255), nullable=False)
+    detail_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_audit_logs_created_at", "created_at"),
+    )
+
+
+class LLMCallLog(Base):
+    """Agent LLM 调用可观测性日志表（耗时、Prompt/Completion Token、工具链与异常追踪）"""
+    __tablename__ = "llm_call_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tool_calls_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="success", nullable=False)  # success | error
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

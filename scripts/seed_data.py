@@ -1,11 +1,11 @@
-"""一键初始化 4套房8教室、师生档案、今日/明日排课与外部出租测试数据"""
+"""一键初始化 4套房8教室、师生档案、今日/明日排课（含室+师+生全维度 GiST 占用锁）与外部出租测试数据"""
 from datetime import date, datetime, time, timedelta
 from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.domain import ClassSession, Classroom, SessionRecord, Student, Teacher
-from app.services.reservation_service import create_reservation
+from app.models.domain import Classroom, Student, Teacher
+from app.services.reservation_service import create_reservation, create_scheduled_session
 
 
 def seed():
@@ -66,30 +66,18 @@ def seed():
         def add_session(subject, mode, t_name, r_code, d, sh, eh, stu_names, mm=False):
             st = datetime.combine(d, time(sh, 0), tzinfo=tz)
             et = datetime.combine(d, time(eh, 0), tzinfo=tz)
-            sess = ClassSession(
+            return create_scheduled_session(
+                db,
                 subject=subject,
                 class_mode=mode,
                 teacher_id=teachers[t_name].id,
                 classroom_id=rooms[r_code].id,
                 start_time=st,
                 end_time=et,
+                student_ids=[students[sn].id for sn in stu_names],
                 requires_multimedia=mm,
-            )
-            db.add(sess)
-            db.flush()
-            create_reservation(
-                db,
-                classroom_id=rooms[r_code].id,
-                reserve_type="session",
-                start_time=st,
-                end_time=et,
-                session_id=sess.id,
-                note=f"{subject}({t_name})",
                 auto_commit=False,
             )
-            for sn in stu_names:
-                db.add(SessionRecord(session_id=sess.id, student_id=students[sn].id))
-            return sess
 
         # 4. 核心演示排课：包含李湘老师今天/明天下午 15:00-17:00 数学小班 + 小明上午已有英语课（测试冲突与拆分）
         add_session("数学", "small_class", "李湘", "101-外", today, 15, 17, ["小明", "小红", "小刚", "王五"])
@@ -110,7 +98,7 @@ def seed():
         )
 
         db.commit()
-        print("种子数据初始化完成：4套房8教室、4位老师、8位学生、5节示范课、1条外租记录。")
+        print("种子数据初始化完成：4套房8教室、4位老师、8位学生、5节示范课（含师生GiST锁）、1条外租记录。")
     finally:
         db.close()
 

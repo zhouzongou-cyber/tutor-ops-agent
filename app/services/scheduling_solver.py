@@ -1,11 +1,19 @@
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.exceptions import ValidationError
-from app.models.domain import ClassSession, SessionRecord
+from app.core.exceptions import ResourceNotFoundError, ValidationError
+from app.models.domain import (
+    ClassSession,
+    Classroom,
+    ClassroomReservation,
+    PersonReservation,
+    SessionRecord,
+    Student,
+    Teacher,
+)
 
 # 真实教培硬约束：08:00-20:00，每节2小时，避开 12:00-13:00 午饭 & 17:00-18:00 晚饭
 STANDARD_SLOTS: list[tuple[int, int, str]] = [
@@ -22,15 +30,28 @@ MEAL_WINDOWS: list[tuple[time, time]] = [
 ]
 
 
-def validate_meal_and_operating_hours(start_time: datetime, end_time: datetime) -> None:
-    """校验是否落入 08:00-20:00 且未侵占午饭/晚饭禁排窗口"""
-    local_start = start_time.astimezone(settings.tz)
-    local_end = end_time.astimezone(settings.tz)
+def ensure_aware_datetime(dt: datetime) -> datetime:
+    """防御无时区(naive) datetime 在 UTC 容器中发生静默偏移：统一按机构标准时区解释并转换"""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=settings.tz)
+    return dt.astimezone(settings.tz)
 
+
+def validate_meal_and_operating_hours(start_time: datetime, end_time: datetime) -> None:
+    """校验是否落入 08:00-20:00、单节固定 2 小时、且未侵占午饭/晚饭禁排窗口"""
+    local_start = ensure_aware_datetime(start_time)
+    local_end = ensure_aware_datetime(end_time)
+
+    if local_start >= local_end:
+        raise ValidationError("排课开始时间必须早于结束时间")
     if local_start.date() != local_end.date():
         raise ValidationError("单节课程不允许跨天排课")
     if local_start.time() < time(8, 0) or local_end.time() > time(20, 0):
         raise ValidationError("上课时间必须在 08:00 至 20:00 之间")
+    if (local_end - local_start) != timedelta(hours=2):
+        raise ValidationError(
+            "单节课程时长固定为 2 小时（标准槽位：08:00-10:00, 10:00-12:00, 13:00-15:00, 15:00-17:00, 18:00-20:00）"
+        )
 
     for meal_start, meal_end in MEAL_WINDOWS:
         if local_start.time() < meal_end and local_end.time() > meal_start:
@@ -119,6 +140,7 @@ def get_person_daily_sessions(
         for sid in student_ids:
             conds = [
                 SessionRecord.student_id == sid,
+                SessionRecord.attendance_status != "leave",
                 ClassSession.status != "cancelled",
                 ClassSession.start_time >= day_start,
                 ClassSession.start_time <= day_end,
@@ -149,23 +171,31 @@ def optimize_daily_schedule_ortools(
     classrooms: list[dict],
     blocked_teacher_slots: dict[int, set[int]] | None = None,
     blocked_room_slots: dict[int, set[int]] | None = None,
+    blocked_student_slots: dict[int, set[int]] | None = None,
 ) -> list[dict]:
     """
     Google OR-Tools CP-SAT 单日多节课全局约束求解器：
-    - 硬约束：师/生/室 同槽位不冲突、容量与投屏匹配、排除外租与空调故障
-    - 目标函数：最小化每个学生当日槽位跨度（驱动同半天紧凑连排）
+    - 硬约束：师/生/室 同槽位不冲突（含既有已排课占用）、容量与投屏匹配、排除外租与空调故障
+    - 目标函数：优先最小化每个学生当日槽位跨度（驱动同半天紧凑连排），次级减少大教室/投屏教室资源浪费
     """
     blocked_teacher_slots = blocked_teacher_slots or {}
     blocked_room_slots = blocked_room_slots or {}
+    blocked_student_slots = blocked_student_slots or {}
+
+    if not tasks:
+        return []
 
     try:
         from ortools.sat.python import cp_model
     except ImportError:
-        return _greedy_fallback_solver(tasks, classrooms, blocked_teacher_slots, blocked_room_slots)
+        return _greedy_fallback_solver(
+            tasks, classrooms, blocked_teacher_slots, blocked_room_slots, blocked_student_slots
+        )
 
     model = cp_model.CpModel()
     num_slots = len(STANDARD_SLOTS)
     x = {}
+    room_waste_terms = []
 
     for t_idx, task in enumerate(tasks):
         valid_vars = []
@@ -179,16 +209,28 @@ def optimize_daily_schedule_ortools(
                     continue
                 if s_idx in blocked_room_slots.get(room["id"], set()):
                     continue
+                if any(s_idx in blocked_student_slots.get(sid, set()) for sid in task.student_ids):
+                    continue
                 var = model.NewBoolVar(f"x_t{t_idx}_r{r_idx}_s{s_idx}")
                 x[(t_idx, r_idx, s_idx)] = var
                 valid_vars.append(var)
+
+                mm_waste = 5 if (room["has_multimedia"] and not task.requires_multimedia) else 0
+                cap_slack = max(0, min(10, int(room["capacity"]) - int(task.min_capacity)))
+                if mm_waste + cap_slack > 0:
+                    room_waste_terms.append((mm_waste + cap_slack) * var)
+
         if not valid_vars:
             return []
         model.Add(sum(valid_vars) == 1)
 
     for r_idx in range(len(classrooms)):
         for s_idx in range(num_slots):
-            vars_here = [x[(t_idx, r_idx, s_idx)] for t_idx in range(len(tasks)) if (t_idx, r_idx, s_idx) in x]
+            vars_here = [
+                x[(t_idx, r_idx, s_idx)]
+                for t_idx in range(len(tasks))
+                if (t_idx, r_idx, s_idx) in x
+            ]
             if len(vars_here) > 1:
                 model.Add(sum(vars_here) <= 1)
 
@@ -222,18 +264,23 @@ def optimize_daily_schedule_ortools(
                 model.Add(sum(vars_here) == used)
                 student_slot_used.append((s_idx, used))
 
-        if len(student_slot_used) >= 2:
+        fixed_slots = sorted(s for s in blocked_student_slots.get(sid, set()) if 0 <= s < num_slots)
+        if len(student_slot_used) + len(fixed_slots) >= 2 and student_slot_used:
             min_s = model.NewIntVar(0, num_slots - 1, f"min_s_{sid}")
             max_s = model.NewIntVar(0, num_slots - 1, f"max_s_{sid}")
             for s_idx, used in student_slot_used:
                 model.Add(min_s <= s_idx).OnlyEnforceIf(used)
                 model.Add(max_s >= s_idx).OnlyEnforceIf(used)
+            for fixed_idx in fixed_slots:
+                model.Add(min_s <= fixed_idx)
+                model.Add(max_s >= fixed_idx)
             span = model.NewIntVar(0, num_slots - 1, f"span_{sid}")
             model.Add(span == max_s - min_s)
             span_penalties.append(span)
 
-    if span_penalties:
-        model.Minimize(sum(span_penalties))
+    objective_terms = [100 * sp for sp in span_penalties] + room_waste_terms
+    if objective_terms:
+        model.Minimize(sum(objective_terms))
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 3.0
@@ -255,7 +302,7 @@ def optimize_daily_schedule_ortools(
                     "period": period,
                 }
             )
-    assignments.sort(key=lambda a: a["slot_index"])
+    assignments.sort(key=lambda a: (a["slot_index"], a["classroom_code"]))
     return assignments
 
 
@@ -264,7 +311,9 @@ def _greedy_fallback_solver(
     classrooms: list[dict],
     blocked_teacher_slots: dict[int, set[int]],
     blocked_room_slots: dict[int, set[int]],
+    blocked_student_slots: dict[int, set[int]] | None = None,
 ) -> list[dict]:
+    blocked_student_slots = blocked_student_slots or {}
     used_rooms: set[tuple[int, int]] = set()
     used_teachers: set[tuple[int, int]] = set()
     used_students: set[tuple[int, int]] = set()
@@ -276,7 +325,10 @@ def _greedy_fallback_solver(
                 continue
             if (task.teacher_id, s_idx) in used_teachers:
                 continue
-            if any((sid, s_idx) in used_students for sid in task.student_ids):
+            if any(
+                s_idx in blocked_student_slots.get(sid, set()) or (sid, s_idx) in used_students
+                for sid in task.student_ids
+            ):
                 continue
             for room in classrooms:
                 if room["ac_status"] != "normal" or room["capacity"] < task.min_capacity:
@@ -306,3 +358,215 @@ def _greedy_fallback_solver(
         if not placed:
             return []
     return assignments
+
+
+def solve_daily_schedule_with_db(
+    db: Session,
+    target_date: date,
+    task_inputs: list[dict],
+    commit: bool = False,
+) -> dict:
+    """
+    结合数据库实时占用状态（教室上课/外租/维修 + 老师既有课表 + 学生既有课表）执行 OR-Tools CP-SAT 单日全局排课：
+    - commit=False：仅返回最优排课方案预览（供前端弹窗预览或生成 AgentActionDraft 草案）
+    - commit=True：在单一数据库事务中原子落库全部课次及室/师/生 GiST 占用锁
+    """
+    from app.services.reservation_service import create_scheduled_session, make_time_range
+
+    if not task_inputs:
+        raise ValidationError("待排课任务列表不能为空")
+
+    tz = settings.tz
+    classrooms_orm = list(
+        db.scalars(select(Classroom).order_by(Classroom.suite_name, Classroom.code)).all()
+    )
+    if not classrooms_orm:
+        raise ValidationError("当前系统中没有可用教室资产")
+
+    classrooms_data = [
+        {
+            "id": c.id,
+            "code": c.code,
+            "suite_name": c.suite_name,
+            "capacity": c.capacity,
+            "has_multimedia": c.has_multimedia,
+            "ac_status": c.ac_status,
+        }
+        for c in classrooms_orm
+    ]
+
+    teacher_map: dict[int, Teacher] = {}
+    student_map: dict[int, Student] = {}
+    normalized_tasks: list[dict] = []
+    batch_tasks: list[BatchCourseTask] = []
+
+    for idx, raw in enumerate(task_inputs):
+        t_id = int(raw["teacher_id"])
+        if t_id not in teacher_map:
+            t_obj = db.get(Teacher, t_id)
+            if not t_obj:
+                raise ResourceNotFoundError(f"老师 ID={t_id} 不存在")
+            teacher_map[t_id] = t_obj
+
+        s_ids = [int(x) for x in raw["student_ids"]]
+        if not s_ids:
+            raise ValidationError("单节排课任务至少需要 1 名学生")
+        if len(set(s_ids)) != len(s_ids):
+            raise ValidationError(f"排课任务 #{idx + 1} 中包含重复的学生 ID")
+
+        for sid in s_ids:
+            if sid not in student_map:
+                s_obj = db.get(Student, sid)
+                if not s_obj:
+                    raise ResourceNotFoundError(f"学生 ID={sid} 不存在")
+                student_map[sid] = s_obj
+
+        task_id = raw.get("task_id") or f"task-{idx + 1}"
+        class_mode = raw.get("class_mode") or ("one_on_one" if len(s_ids) == 1 else "small_class")
+        min_cap = int(raw.get("min_capacity") or len(s_ids))
+        req_mm = bool(raw.get("requires_multimedia", False))
+
+        normalized_tasks.append(
+            {
+                "task_id": task_id,
+                "subject": raw["subject"],
+                "class_mode": class_mode,
+                "teacher_id": t_id,
+                "student_ids": s_ids,
+                "min_capacity": min_cap,
+                "requires_multimedia": req_mm,
+            }
+        )
+        batch_tasks.append(
+            BatchCourseTask(
+                task_id=task_id,
+                teacher_id=t_id,
+                student_ids=s_ids,
+                min_capacity=min_cap,
+                requires_multimedia=req_mm,
+            )
+        )
+
+    day_start = datetime.combine(target_date, time(0, 0), tzinfo=tz)
+    day_end = day_start + timedelta(days=1)
+    day_range = make_time_range(day_start, day_end)
+
+    room_res = list(
+        db.scalars(
+            select(ClassroomReservation).where(
+                ClassroomReservation.status == "active",
+                ClassroomReservation.time_range.op("&&")(day_range),
+            )
+        ).all()
+    )
+    person_res = list(
+        db.scalars(
+            select(PersonReservation).where(
+                PersonReservation.status == "active",
+                PersonReservation.time_range.op("&&")(day_range),
+            )
+        ).all()
+    )
+
+    blocked_room_slots: dict[int, set[int]] = {}
+    blocked_teacher_slots: dict[int, set[int]] = {}
+    blocked_student_slots: dict[int, set[int]] = {}
+
+    for s_idx, (sh, eh, _period) in enumerate(STANDARD_SLOTS):
+        slot_start = datetime.combine(target_date, time(sh, 0), tzinfo=tz)
+        slot_end = datetime.combine(target_date, time(eh, 0), tzinfo=tz)
+
+        for rr in room_res:
+            if rr.time_range.lower < slot_end and rr.time_range.upper > slot_start:
+                blocked_room_slots.setdefault(rr.classroom_id, set()).add(s_idx)
+
+        for pr in person_res:
+            if pr.time_range.lower < slot_end and pr.time_range.upper > slot_start:
+                if pr.person_type == "teacher":
+                    blocked_teacher_slots.setdefault(pr.person_id, set()).add(s_idx)
+                elif pr.person_type == "student":
+                    blocked_student_slots.setdefault(pr.person_id, set()).add(s_idx)
+
+    # 兼容尚未回填 person_reservations 的极端情况：补充扫描当日未取消课次
+    existing_sessions = list(
+        db.scalars(
+            select(ClassSession).where(
+                ClassSession.status != "cancelled",
+                ClassSession.start_time < day_end,
+                ClassSession.end_time > day_start,
+            )
+        ).all()
+    )
+    for sess in existing_sessions:
+        for s_idx, (sh, eh, _period) in enumerate(STANDARD_SLOTS):
+            slot_start = datetime.combine(target_date, time(sh, 0), tzinfo=tz)
+            slot_end = datetime.combine(target_date, time(eh, 0), tzinfo=tz)
+            if sess.start_time < slot_end and sess.end_time > slot_start:
+                blocked_teacher_slots.setdefault(sess.teacher_id, set()).add(s_idx)
+                for rec in sess.records:
+                    if rec.attendance_status != "leave":
+                        blocked_student_slots.setdefault(rec.student_id, set()).add(s_idx)
+
+    solved = optimize_daily_schedule_ortools(
+        tasks=batch_tasks,
+        classrooms=classrooms_data,
+        blocked_teacher_slots=blocked_teacher_slots,
+        blocked_room_slots=blocked_room_slots,
+        blocked_student_slots=blocked_student_slots,
+    )
+    if not solved:
+        return {
+            "feasible": False,
+            "target_date": str(target_date),
+            "assignments": [],
+            "committed_session_ids": [],
+            "message": "在当前教室容量/投屏/空调及师生既有日程约束下无可行排课解",
+        }
+
+    meta_by_task_id = {item["task_id"]: item for item in normalized_tasks}
+    enriched_assignments: list[dict] = []
+    committed_ids: list[int] = []
+
+    for item in solved:
+        meta = meta_by_task_id[item["task_id"]]
+        sh, eh, _p = STANDARD_SLOTS[item["slot_index"]]
+        st_dt = datetime.combine(target_date, time(sh, 0), tzinfo=tz)
+        et_dt = datetime.combine(target_date, time(eh, 0), tzinfo=tz)
+        enriched = {
+            **item,
+            "subject": meta["subject"],
+            "class_mode": meta["class_mode"],
+            "teacher_id": meta["teacher_id"],
+            "teacher_name": teacher_map[meta["teacher_id"]].name,
+            "student_ids": meta["student_ids"],
+            "student_names": [student_map[sid].name for sid in meta["student_ids"]],
+            "requires_multimedia": meta["requires_multimedia"],
+            "start_time": st_dt.isoformat(),
+            "end_time": et_dt.isoformat(),
+        }
+        if commit:
+            sess = create_scheduled_session(
+                db,
+                subject=meta["subject"],
+                class_mode=meta["class_mode"],
+                teacher_id=meta["teacher_id"],
+                classroom_id=item["classroom_id"],
+                start_time=st_dt,
+                end_time=et_dt,
+                student_ids=meta["student_ids"],
+                requires_multimedia=meta["requires_multimedia"],
+                auto_commit=False,
+            )
+            enriched["session_id"] = sess.id
+            committed_ids.append(sess.id)
+        enriched_assignments.append(enriched)
+
+    if commit:
+        db.commit()
+
+    return {
+        "feasible": True,
+        "target_date": str(target_date),
+        "assignments": enriched_assignments,
+        "committed_session_ids": committed_ids,
+    }

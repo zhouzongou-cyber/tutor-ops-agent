@@ -18,5 +18,20 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql/data
 
+  app:
+    build: .
+    container_name: tutor_ops_app
+    profiles: ["fullstack"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://tutor_admin:tutor_secret_password@db:5432/tutor_ops
+    ports:
+      - "8000:8000"
+
 volumes:
   pg_data:

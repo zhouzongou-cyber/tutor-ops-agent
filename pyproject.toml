@@ -20,7 +20,6 @@ dependencies = [
     "ortools>=9.11.4210",
     "langgraph>=0.2.50",
     "openai>=1.55.0",
-    "streamlit>=1.40.0",
     "requests>=2.32.0",
 ]
 
