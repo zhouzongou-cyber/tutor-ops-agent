@@ -43,6 +43,7 @@ services:
     env_file:
       - .env
     environment:
+      PORT: "8000"
       DATABASE_URL: postgresql+psycopg://tutor_admin:tutor_secret_password@db:5432/tutor_ops
       REDIS_URL: redis://redis:6379/0
     ports:
