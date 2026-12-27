@@ -1,0 +1,26 @@
+# Render.com 一键免费云端部署蓝图（免信用卡，自动分配免费 HTTPS 域名 *.onrender.com）
+# 推荐搭配 Neon.tech 永久免费 PostgreSQL 16（原生支持 btree_gist 扩展）使用
+services:
+  - type: web
+    name: tutor-ops-agent
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: DEEPSEEK_BASE_URL
+        value: https://api.deepseek.com
+      - key: DEEPSEEK_MODEL
+        value: deepseek-chat
+      - key: APP_TIMEZONE
+        value: Asia/Shanghai
+      - key: CHECKPOINTER_BACKEND
+        value: postgres
+      - key: AGENT_RATE_LIMIT_PER_MINUTE
+        value: "15"
+      - key: REDIS_URL
+        sync: false

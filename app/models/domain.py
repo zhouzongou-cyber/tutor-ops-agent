@@ -278,12 +278,13 @@ class AuditLog(Base):
 
 
 class LLMCallLog(Base):
-    """Agent LLM 调用可观测性日志表（耗时、Prompt/Completion Token、工具链与异常追踪）"""
+    """Agent LLM 调用可观测性日志表（耗时、Prompt/Completion Token、工具链、路由专家角色与异常追踪）"""
     __tablename__ = "llm_call_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     thread_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     model: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -292,3 +293,68 @@ class LLMCallLog(Base):
     status: Mapped[str] = mapped_column(String(16), default="success", nullable=False)  # success | error
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class KnowledgeDocument(Base):
+    """V3 RAG 制度知识库文档表（存储机构请假/退费/课酬/外租/排课 SOP 原文）"""
+    __tablename__ = "knowledge_documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    doc_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), default="policy", nullable=False)
+    content_md: Mapped[str] = mapped_column(Text, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    chunks: Mapped[list["KnowledgeChunk"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by="KnowledgeChunk.chunk_index",
+    )
+
+
+class KnowledgeChunk(Base):
+    """V3 RAG 切片与稠密向量存储表（支撑混合检索：Dense 向量余弦相似度 + BM25 + RRF + 重排）"""
+    __tablename__ = "knowledge_chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    section_title: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    embedding_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+
+    document: Mapped["KnowledgeDocument"] = relationship(back_populates="chunks")
+
+    __table_args__ = (
+        Index("ix_knowledge_chunks_doc_idx", "document_id", "chunk_index"),
+    )
+
+
+class LangGraphCheckpoint(Base):
+    """V3 LangGraph 生产级 PostgreSQL 持久化检查点表（替代单机 MemorySaver，支持跨重启恢复 interrupt）"""
+    __tablename__ = "langgraph_checkpoints"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    thread_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    checkpoint_ns: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    checkpoint_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    parent_checkpoint_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    serializer_type: Mapped[str] = mapped_column(String(32), default="msgpack", nullable=False)
+    checkpoint_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    writes_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("thread_id", "checkpoint_ns", "checkpoint_id", name="uq_lg_checkpoint_key"),
+        Index("ix_lg_checkpoints_thread_ns_id", "thread_id", "checkpoint_ns", "checkpoint_id"),
+    )

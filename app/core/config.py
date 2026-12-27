@@ -1,4 +1,5 @@
 from zoneinfo import ZoneInfo
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +16,13 @@ class Settings(BaseSettings):
     admin_api_token: str = ""
     agent_rate_limit_per_minute: int = 30
 
+    # V3 分布式协调、持久化检查点与 RAG Embedding 配置（均为可选，零配置开箱可用）
+    redis_url: str = ""
+    checkpointer_backend: str = "postgres"  # postgres | memory
+    embedding_api_key: str = ""
+    embedding_base_url: str = ""
+    embedding_model: str = ""
+
     # PostgreSQL 连接池调优参数
     db_pool_size: int = 10
     db_max_overflow: int = 20
@@ -22,6 +30,18 @@ class Settings(BaseSettings):
     db_pool_recycle: int = 1800
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_pg_driver(cls, v: str) -> str:
+        """自动兼容 Neon / Supabase / Render 等云数据库提供的 postgres:// 或 postgresql:// 连接串"""
+        if isinstance(v, str):
+            val = v.strip()
+            if val.startswith("postgres://"):
+                return "postgresql+psycopg://" + val[len("postgres://") :]
+            if val.startswith("postgresql://"):
+                return "postgresql+psycopg://" + val[len("postgresql://") :]
+        return v
 
     @property
     def tz(self) -> ZoneInfo:

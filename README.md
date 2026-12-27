@@ -1,34 +1,35 @@
-# TutorOps Agent — 智能排课、三维资源防撞与双边财务结算 AI Agent 系统
+# TutorOps Agent V3 — 多智能体调度、混合检索 RAG、MCP 生态与双边财务 AI Agent 系统
 
-面向中小型教培机构复杂运营场景的 **Python 后端 + AI Agent** 全栈工程项目。针对“多套房里外间教室（含外部按段出租与空调故障维修）、一对一/小班混合排课、临时插班、动态考勤补进度、后付费双边结算（专业老师固定课酬动态均摊 vs 兼职人数阶梯课酬）”等高复杂度领域规则，采用 **PostgreSQL 内核级约束 + 确定性业务与运筹优化引擎 + LangGraph 流式受控 Agent** 的分层架构实现。
+面向中小型教培机构复杂运营场景的 **AI Agent + Python 后端** 全栈工程项目。采用 **LangGraph Multi-Agent Supervisor + 混合检索 RAG（Dense + BM25 + RRF + 重排）+ 标准 MCP 2.x Server/Client + PostgreSQL 持久化 Checkpointer / Redis 分布式协调层 + OR-Tools 约束求解 + `btree_gist` 内核级防撞** 的生产级分层架构实现。
 
 ---
 
 ## 系统架构概览
 
 ```text
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  现代化五视图 Web 工作台（FastAPI 单命令静态托管 · 零构建依赖）                 │
-│  [1.AI 教务助手] [2.教室排课看板] [3.资源与人员管理] [4.财务与补进度] [5.审计监控]│
-└───────────────────────────────────────┬──────────────────────────────────────┘
-                                        │ HTTP REST / Fetch SSE 流 / RBAC Header
-                                        ▼
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  LangGraph 智能调度 Agent 层 (AsyncOpenAI + DeepSeek Tool Calling)           │
-│  ├─ 多轮记忆持久化: agent_messages 按 thread_id 跨轮消歧与 tool_calls 配对清洗  │
-│  ├─ 16 个确定性工具: 5 槽位 OR/AND 查房、对话内自动建档排课、定向调课、OR-Tools │
-│  ├─ 原生 HITL 护栏: Checkpointer (LRU) + interrupt() / Command(resume=...)   │
-│  └─ 全链路可观测性: SSE 实时推送推理阶段/工具出入参/Token 流 + llm_call_logs   │
-└───────────────────────────────────────┬──────────────────────────────────────┘
-                                        │ 管理员审批拍板 -> 单事务原子落库
-                                        ▼
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  FastAPI 确定性领域引擎 + PostgreSQL 16                                      │
-│  ├─ 三维并发防撞: classroom_reservations + person_reservations (btree_gist)  │
-│  ├─ 运筹排课求解: 午/晚饭禁排红线 + Google OR-Tools CP-SAT 同半天紧凑连排求解  │
-│  ├─ 双边财务红线: Decimal 精度 + 1分钱均摊尾差落库 + 已出账禁篡改与 Void 红冲  │
-│  └─ 幂等与安全审计: 独立 idempotency_records 双检锁 + RBAC 拦截 + audit_logs  │
-└──────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│  现代化六视图 Web 工作台（FastAPI 单命令静态托管 · 零构建依赖）                          │
+│  [1.AI 助手] [2.排课看板] [3.资源管理] [4.财务补进度] [5.制度知识库 & MCP] [6.审计监控] │
+└─────────────────────────────────────────┬────────────────────────────────────────────┘
+                                          │ HTTP REST / Fetch SSE 流 / RBAC / MCP stdio
+                                          ▼
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│  LangGraph Multi-Agent Supervisor & MCP 生态层 (AsyncOpenAI + DeepSeek + MCP 2.x)    │
+│  ├─ Supervisor 分域路由: 制度查询(6工具) / 排课调度(14工具) / 财务考勤(6工具) / 跨域协同 │
+│  ├─ 混合检索 RAG 引擎: Markdown 切片 -> Dense + BM25 -> RRF(k=60) -> 重排 -> 引用溯源  │
+│  ├─ 标准 MCP Server: app/mcp/server.py 暴露 8 Tools + 2 Resources（支持 Claude/Cursor）│
+│  ├─ 生产级持久化与协调: PostgresCheckpointer（跨重启恢复 interrupt）+ Redis 锁与限流    │
+│  └─ 原生 HITL & 自愈: interrupt()/Command(resume) · Tool JSON 自愈 · 旧草案自动作废   │
+└─────────────────────────────────────────┬────────────────────────────────────────────┘
+                                          │ 管理员审批拍板 -> 单事务原子落库
+                                          ▼
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│  FastAPI 确定性领域引擎 + PostgreSQL 16 (+ 可选 Redis 7)                              │
+│  ├─ 三维并发防撞: classroom_reservations + person_reservations (btree_gist)          │
+│  ├─ 运筹排课求解: 午/晚饭禁排红线 + Google OR-Tools CP-SAT 同半天紧凑连排求解          │
+│  ├─ 双边财务红线: Decimal 精度 + 1分钱均摊尾差落库 + 已出账禁篡改与 Void 红冲          │
+│  └─ 幂等与安全审计: 独立 idempotency_records 双检锁 + RBAC 拦截 + audit/llm 日志       │
+└──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -53,16 +54,23 @@
 - **异步非阻塞、错误自愈与防刷限流**：基于 `AsyncOpenAI` + `asyncio.to_thread` 非阻塞工具调度，通过 `/api/v1/agent/chat/stream` 实时推送 SSE 事件流；当模型偶发生成损坏的 Tool JSON 参数时自动回传语法诊断触发 LangGraph 下一跳**自我纠错（Self-Correction）**；配备 `429` 滑动窗口限流器保护 LLM Token 额度。
 - **零污染单轮+多轮三维量化 Eval**：`evals/run_eval.py` 基于 SQLAlchemy `join_transaction_mode="create_savepoint"` 嵌套事务隔离与动态日期基准夹具，覆盖 **20 题（16 道单轮 + 4 组 2~3 轮多轮连续追问/指代消解/方案替换对话）**，同时评测**工具召回率 + 关键入参准确率 + HITL 审批拦截合规率**，评测前后业务库 `0` 脏数据落库。
 
+### 5. V3 生产级补齐：混合检索 RAG、标准 MCP 2.x、Multi-Agent Supervisor 与持久化基建
+- **制度知识库全链路 RAG（`app/services/rag_service.py`）**：将 4 份真实教培制度文档（请假退费、课酬与涨价预警、外租押金与空调降级、排课与审批 SOP）按 Markdown 章节结构化切片入库，实现 **Dense 向量余弦相似度 + 中文 Okapi BM25 + RRF（`k=60`）融合 + Cross-Signal 重排 + `[文档 § 章节]` 精确引用溯源**，并配备 **12 题消融评测脚本（`evals/rag_eval.py`）**量化对比 `hybrid_rerank` vs `dense` vs `bm25`。
+- **标准 MCP 2.x Server & Client Bridge（`app/mcp/`）**：基于官方 `mcp.server.mcpserver.MCPServer` 将 8 个核心业务/RAG 工具与 2 类只读资源 URI 封装为标准 MCP 服务（支持 `python -m app.mcp.server` stdio 直连 Claude Desktop / Cursor），并通过 `client_bridge.py` 动态转换 OpenAI Tool Schema。
+- **Multi-Agent Supervisor 分域路由（`app/agent/supervisor.py`）**：按意图与多轮上下文将请求动态分发至「制度与查询专员（6 工具，Schema 削减 66.7%）」「排课调度专家（14 工具）」「财务考勤专员（6 工具）」或「跨域协同专家（全量 18 工具）」，并通过 SSE `route` 事件与 `llm_call_logs.agent_role` 实现全链路可观测。
+- **跨重启持久化与分布式协调（`app/agent/pg_checkpointer.py`、`app/core/redis_coord.py`）**：以 PostgreSQL `langgraph_checkpoints` 表实现真正的 `PostgresCheckpointer`（进程重启后仍可通过 `Command(resume=...)` 恢复 `interrupt()`）；引入 Redis 双模分布式会话锁（`SET NX PX` + Lua 原子释放）与 `ZSET` 原子滑动窗口限流（未配置 Redis 时自动无感降级本地内存模式）。
+
 ---
 
-## 核心数据表结构（PostgreSQL 16 · 14 张业务表）
+## 核心数据表结构（PostgreSQL 16 · 17 张业务表）
 
 | 领域模块 | 数据表名称 | 核心职责与约束机制 |
 | :--- | :--- | :--- |
 | **资产与人员档案** | `classrooms`, `teachers`, `students` | 套房里外间/容量/投屏/空调状态；师资档次与 JSON 课酬策略；学生档案 |
 | **排课与三维防撞** | `class_sessions`, `classroom_reservations`, `person_reservations` | 课次主表（含 `rounding_variance`）；教室与师生 `btree_gist` + `TSTZRANGE` 排他约束 |
 | **考勤与双边财务** | `session_records`, `settlement_bills`, `teacher_payouts`, `idempotency_records` | 出勤计费与 `missed_topic` 待补进度状态机；学生账单与老师课酬单（`unpaid/paid/void`）；独立请求幂等表 |
-| **Agent 与可观测性** | `agent_messages`, `agent_action_drafts`, `llm_call_logs`, `audit_logs` | 多轮会话记忆；HITL 写操作审批草案；LLM 延迟/Token/工具分布遥测；RBAC 越权与业务审计日志 |
+| **RAG 与持久化检查点** | `knowledge_documents`, `knowledge_chunks`, `langgraph_checkpoints` | 制度知识库原文与语义切片稠密向量；LangGraph 跨重启持久化检查点与挂起 writes |
+| **Agent 与可观测性** | `agent_messages`, `agent_action_drafts`, `llm_call_logs`, `audit_logs` | 多轮会话记忆；HITL 写操作审批草案；LLM 延迟/Token/专家路由分布遥测；RBAC 越权与业务审计日志 |
 
 ---
 
@@ -82,27 +90,31 @@ pip install -e ".[dev]"
 # 3. 配置环境变量（填入 DEEPSEEK_API_KEY；生产环境可选配置 ADMIN_API_TOKEN）
 Copy-Item .env.example .env
 
-# 4. 执行 Alembic 增量迁移（0001 -> 0003，自动启用 btree_gist 扩展、构建 14 张表及高频复合索引）
+# 4. 执行 Alembic 增量迁移（0001 -> 0004，自动启用 btree_gist 扩展、构建 17 张表、RAG 知识库表及持久化检查点表）
 alembic upgrade head
 
-# 5. 初始化 4套房8教室、师生档案与示范排课/外租数据
+# 5. 初始化 4套房8教室、师生档案、示范排课与 4 份机构制度知识库切片
 python -m scripts.seed_data
 ```
 
-### 2. 单命令启动后端与现代化五视图 Web 工作台
+### 2. 单命令启动后端与现代化六视图 Web 工作台
 
 ```powershell
 uvicorn app.main:app --reload
 ```
 
-- **五视图教务与 AI Agent 工作台**：直接浏览器访问 `http://127.0.0.1:8000`
+- **六视图教务、RAG 与 MCP 工作台**：直接浏览器访问 `http://127.0.0.1:8000`
 - **OpenAPI / Swagger 交互式文档**：访问 `http://127.0.0.1:8000/docs`
+- **独立启动标准 MCP Server（stdio，供 Claude Desktop / Cursor 接入）**：`python -m app.mcp.server`
 
-### 3. 运行自动化测试与 Agent 量化评测套件
+### 3. 运行自动化测试、RAG 消融评测与 Agent 端到端评测
 
 ```powershell
-# 运行全量单元测试 + PostgreSQL 多线程并发防撞 + 财务红冲与 Web 托管测试
+# 运行全量单元测试 + 并发防撞 + RAG + MCP + Multi-Agent + PostgresCheckpointer 跨重启恢复测试
 pytest -v
+
+# 运行 12 题 RAG 混合检索消融评测（Hybrid+Rerank vs Dense vs BM25，零 API Key，导出 evals/rag_eval_report.json）
+python -m evals.rag_eval
 
 # 运行 SAVEPOINT 事务隔离下的 20 题（单轮+多轮）Agent 三维量化评测（零数据库污染，导出 evals/latest_report.json）
 python -m evals.run_eval

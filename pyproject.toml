@@ -21,6 +21,9 @@ dependencies = [
     "langgraph>=0.2.50",
     "openai>=1.55.0",
     "requests>=2.32.0",
+    "numpy>=1.26.0",
+    "mcp>=2.0.0",
+    "redis>=5.2.0",
 ]
 
 [project.optional-dependencies]

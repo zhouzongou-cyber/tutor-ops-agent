@@ -15,6 +15,7 @@ from app.models.domain import (
 from app.services.attendance_service import get_pending_catchups_for_session
 from app.services.billing_service import get_student_billing_preview
 from app.services.disruption_service import create_action_draft, generate_reschedule_options
+from app.services.rag_service import search_knowledge_base
 from app.services.reservation_service import (
     find_available_classrooms,
     get_daily_classroom_timeline,
@@ -193,7 +194,7 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "propose_new_session",
-            "description": "【写操作草案】新建单节排课草案。支持对话内新老师/新学生自动同步建档：若用户明确表示是新老师/新学生（或确认新建档），请传 auto_create_missing_entities=true，将在同一张审批草案中原子完成新人员建档与排课加锁！",
+            "description": "【写操作草案】新建单节排课草案。注意：若老师或学生在系统里不存在且用户尚未明确说是“新老师/新学生/新建档”，严禁传 auto_create_missing_entities=true，应先不建档或反问确认；仅当用户明确确认新建档时，再传 auto_create_missing_entities=true 在同一张审批草案中原子完成建档与排课加锁。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -217,7 +218,7 @@ OPENAI_TOOLS_SCHEMA = [
                     "auto_create_missing_entities": {
                         "type": "boolean",
                         "default": False,
-                        "description": "当老师或学生在库中不存在，但用户已说明是新老师/新学生或确认直接新建档时设为 true，自动随排课草案一并建档。",
+                        "description": "严格门控：仅当用户在本轮或前轮明确说明是“新老师/新学生/新建档”时才可设为 true；若用户未说明是新人员而库里查不到，严禁设为 true，必须保持 false 并先反问用户确认是笔误还是新建档！",
                     },
                     "new_teacher_tier": {
                         "type": "string",
@@ -461,6 +462,21 @@ OPENAI_TOOLS_SCHEMA = [
                     },
                 },
                 "required": ["session_id", "topic_taught"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_policy_docs",
+            "description": "【只读 RAG 制度检索】基于混合检索（向量语义 + BM25 关键词 + RRF 融合 + 重排）检索机构规章文档，回答关于请假提前时限、旷课/免计费、缺课补进度、退费与账单红冲、兼职/专业老师课酬与0.01尾差、跨档次代课涨价预警、教室外租收费与押金/取消扣费、空调故障降级预案、营业与午晚饭禁排红线、HITL审批与RBAC权限等规则问题。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "要检索的机构规章或操作问题，如 '教室外租押金多少、提前取消怎么扣费'"},
+                    "top_k": {"type": "integer", "default": 4, "description": "返回最相关的证据块数量(1-6)"},
+                },
+                "required": ["query"],
             },
         },
     },
@@ -1350,6 +1366,12 @@ def execute_tool(
                 {"ok": True, "draft_id": draft.id, "awaiting_human_approval": True, "entries": entries},
                 ensure_ascii=False,
             )
+
+        if tool_name == "search_policy_docs":
+            query = str(arguments.get("query") or "").strip()
+            top_k = int(arguments.get("top_k", 4))
+            res = search_knowledge_base(db, query, top_k=top_k, mode="hybrid_rerank")
+            return json.dumps({"ok": True, **res}, ensure_ascii=False)
 
         return json.dumps({"ok": False, "error": f"未知工具: {tool_name}"}, ensure_ascii=False)
     except Exception as exc:

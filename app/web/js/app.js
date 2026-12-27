@@ -4,12 +4,13 @@ import { renderAssistantView } from "./views/assistant.js";
 import { renderScheduleView } from "./views/schedule.js";
 import { renderResourcesView } from "./views/resources.js";
 import { renderFinanceView } from "./views/finance.js";
+import { renderKnowledgeView } from "./views/knowledge.js";
 import { renderObservabilityView } from "./views/observability.js";
 
 const VIEW_META = {
   assistant: {
     title: "AI 教务助手",
-    subtitle: "LangGraph 多轮记忆 · SSE 实时推理流 · Human-in-the-Loop 内嵌草案审批",
+    subtitle: "LangGraph Supervisor 多智能体 · 混合检索 RAG · SSE 实时推理流 · HITL 草案审批",
     render: renderAssistantView,
   },
   schedule: {
@@ -26,6 +27,11 @@ const VIEW_META = {
     title: "财务与补进度中心",
     subtitle: "Decimal 双边精确结算 · 家长微信对账单 · 账单收款与红冲作废 (Void) · 待补进度追踪",
     render: renderFinanceView,
+  },
+  knowledge: {
+    title: "制度知识库 (RAG) & MCP 生态",
+    subtitle: "Markdown 结构化切片 · Dense + BM25 + RRF 混合检索 · 标准 MCP Server · Multi-Agent 路由矩阵",
+    render: renderKnowledgeView,
   },
   observability: {
     title: "审计与 Agent 监控面板",

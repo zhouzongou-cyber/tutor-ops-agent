@@ -14,8 +14,8 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 
 app = FastAPI(
     title="TutorOps Agent API",
-    version="0.2.0",
-    description="中小型教培机构智能排课、资源防撞与双边财务结算 AI Agent 系统（单命令托管现代化五视图 Web 工作台）",
+    version="0.3.0",
+    description="中小型教培机构智能排课、混合检索 RAG、MCP 工具生态与多智能体协同 AI Agent 系统",
 )
 
 app.add_middleware(
@@ -48,12 +48,28 @@ async def db_operational_exception_handler(_request: Request, exc: OperationalEr
 
 @app.get("/health")
 def health():
+    from app.core.config import settings
+    from app.core.redis_coord import coordinator
+
+    coord_status = coordinator.get_backend_status()
     try:
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "online"}
+        return {
+            "status": "ok",
+            "database": "online",
+            "checkpointer": settings.checkpointer_backend,
+            "coordinator_mode": coord_status["mode"],
+            "redis": "online" if coord_status["redis_connected"] else "fallback_memory",
+        }
     except Exception:
-        return {"status": "ok", "database": "offline"}
+        return {
+            "status": "ok",
+            "database": "offline",
+            "checkpointer": settings.checkpointer_backend,
+            "coordinator_mode": coord_status["mode"],
+            "redis": "online" if coord_status["redis_connected"] else "fallback_memory",
+        }
 
 
 app.include_router(router)

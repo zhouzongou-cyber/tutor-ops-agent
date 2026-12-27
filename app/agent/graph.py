@@ -12,12 +12,16 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 from openai import AsyncOpenAI
 from sqlalchemy import delete, func, select
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
+from app.agent.pg_checkpointer import PostgresCheckpointer
 from app.agent.prompts import build_system_prompt
+from app.agent.supervisor import get_tools_for_agent, route_to_specialist
 from app.agent.tools import OPENAI_TOOLS_SCHEMA, execute_tool
 from app.core.config import settings
-from app.models.domain import AgentActionDraft, AgentMessage, LLMCallLog
+from app.core.redis_coord import coordinator
+from app.models.domain import AgentActionDraft, AgentMessage, LLMCallLog, LangGraphCheckpoint
 from app.services.disruption_service import commit_action_draft
 
 # 全局 LangGraph Checkpointer，支撑原生 interrupt() 挂起与 Command(resume=...) 恢复审批
@@ -72,6 +76,11 @@ class AgentState(TypedDict):
     step_count: int
     persisted: bool
     approval_result: dict[str, Any] | None
+    active_agent: str
+    active_agent_label: str
+    route_reason: str
+    active_tool_count: int
+    schema_reduction_pct: float
 
 
 def _safe_write_event(payload: dict[str, Any]) -> None:
@@ -226,18 +235,68 @@ def _create_default_async_client() -> AsyncOpenAI:
 
 def _build_compiled_graph(db: Session, client: AsyncOpenAI):
     """
-    构建带 Checkpointer、Tool 错误自愈循环与原生 Human-in-the-Loop interrupt() 节点的 LangGraph 状态图：
-    llm -> (有 tool_calls) -> tools -> llm
-        -> (无 tool_calls) -> persist_turn -> (有待审批草案) -> human_approval[interrupt()] -> END
-                                           -> (纯查询/澄清) -> END
+    构建 V3 Multi-Agent Supervisor + PostgreSQL 持久化 Checkpointer + Tool 错误自愈 + 原生 HITL interrupt() 状态图：
+    supervisor_router -> llm -> (有 tool_calls) -> tools -> llm
+                             -> (无 tool_calls) -> persist_turn -> (有待审批草案) -> human_approval[interrupt()] -> END
+                                                                -> (纯查询/澄清) -> END
     """
+
+    async def supervisor_router_node(state: AgentState) -> AgentState:
+        user_msg = ""
+        for m in reversed(state["messages"]):
+            if m.get("role") == "user":
+                user_msg = str(m.get("content") or "")
+                break
+        history_slice = state["messages"][: state["turn_start_index"]]
+        decision = route_to_specialist(user_msg, recent_messages=history_slice)
+
+        # 将专职专家视角追加到本轮系统提示词（不修改持久化到 DB 的消息）
+        updated_messages = list(state["messages"])
+        if updated_messages and updated_messages[0].get("role") == "system":
+            sys_content = str(updated_messages[0].get("content") or "")
+            role_hint = f"\n\n【当前路由专家视角：{decision['agent_label']}】\n{decision['role_instruction']}"
+            if role_hint not in sys_content:
+                updated_messages[0] = {**updated_messages[0], "content": sys_content + role_hint}
+
+        _safe_write_event(
+            {
+                "event": "route",
+                "data": {
+                    "agent_role": decision["agent_role"],
+                    "agent_label": decision["agent_label"],
+                    "reason": decision["reason"],
+                    "tool_count": decision["tool_count"],
+                    "total_tool_count": decision["total_tool_count"],
+                    "schema_reduction_pct": decision["schema_reduction_pct"],
+                },
+            }
+        )
+        return {
+            **state,
+            "messages": updated_messages,
+            "active_agent": decision["agent_role"],
+            "active_agent_label": decision["agent_label"],
+            "route_reason": decision["reason"],
+            "active_tool_count": decision["tool_count"],
+            "schema_reduction_pct": decision["schema_reduction_pct"],
+        }
 
     async def llm_node(state: AgentState) -> AgentState:
         step_no = state["step_count"] + 1
+        agent_role = state.get("active_agent") or "general_coordinator"
+        agent_label = state.get("active_agent_label") or "跨域协同专家"
+        active_tools = get_tools_for_agent(agent_role)
+
         _safe_write_event(
             {
                 "event": "status",
-                "data": {"stage": "thinking", "step": step_no, "message": f"正在思考与规划 (Step {step_no})..."},
+                "data": {
+                    "stage": "thinking",
+                    "step": step_no,
+                    "agent_role": agent_role,
+                    "agent_label": agent_label,
+                    "message": f"[{agent_label}] 正在思考与规划 (Step {step_no} · 挂载 {len(active_tools)} 工具)...",
+                },
             }
         )
         t0 = time.perf_counter()
@@ -252,7 +311,7 @@ def _build_compiled_graph(db: Session, client: AsyncOpenAI):
                 stream = await client.chat.completions.create(
                     model=settings.deepseek_model,
                     messages=state["messages"],
-                    tools=OPENAI_TOOLS_SCHEMA,
+                    tools=active_tools,
                     tool_choice="auto",
                     temperature=0.1,
                     stream=True,
@@ -262,7 +321,7 @@ def _build_compiled_graph(db: Session, client: AsyncOpenAI):
                 stream = await client.chat.completions.create(
                     model=settings.deepseek_model,
                     messages=state["messages"],
-                    tools=OPENAI_TOOLS_SCHEMA,
+                    tools=active_tools,
                     tool_choice="auto",
                     temperature=0.1,
                     stream=True,
@@ -326,6 +385,7 @@ def _build_compiled_graph(db: Session, client: AsyncOpenAI):
                     LLMCallLog(
                         thread_id=state["thread_id"],
                         model=settings.deepseek_model,
+                        agent_role=agent_role,
                         latency_ms=latency_ms,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=completion_tokens,
@@ -347,6 +407,7 @@ def _build_compiled_graph(db: Session, client: AsyncOpenAI):
                     LLMCallLog(
                         thread_id=state["thread_id"],
                         model=settings.deepseek_model,
+                        agent_role=agent_role,
                         latency_ms=latency_ms,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=completion_tokens,
@@ -574,12 +635,14 @@ def _build_compiled_graph(db: Session, client: AsyncOpenAI):
         return END
 
     graph = StateGraph(AgentState)
+    graph.add_node("supervisor_router", supervisor_router_node)
     graph.add_node("llm", llm_node)
     graph.add_node("tools", tool_node)
     graph.add_node("persist_turn", persist_turn_node)
     graph.add_node("human_approval", human_approval_node)
 
-    graph.set_entry_point("llm")
+    graph.set_entry_point("supervisor_router")
+    graph.add_edge("supervisor_router", "llm")
     graph.add_conditional_edges(
         "llm",
         route_after_llm,
@@ -593,7 +656,15 @@ def _build_compiled_graph(db: Session, client: AsyncOpenAI):
     )
     graph.add_edge("human_approval", END)
 
-    return graph.compile(checkpointer=GLOBAL_CHECKPOINTER)
+    # 若当前 Session 绑定在独立 Connection（如 evals/run_eval.py 的 SAVEPOINT 沙箱外层事务），
+    # 为隔离跨线程 Session 争用并确保沙箱零污染，使用独立内存检查点；
+    # 生产请求均使用独立短生命周期 SessionLocal() 的 PostgresCheckpointer，彻底无跨线程争用且跨重启无损恢复
+    is_savepoint_sandbox = isinstance(db.get_bind(), Connection)
+    if settings.checkpointer_backend == "postgres" and not is_savepoint_sandbox:
+        checkpointer = PostgresCheckpointer()
+    else:
+        checkpointer = GLOBAL_CHECKPOINTER
+    return graph.compile(checkpointer=checkpointer)
 
 
 async def _clear_pending_interrupt_if_any(app_graph: Any, config: dict[str, Any]) -> None:
@@ -622,6 +693,11 @@ def _prepare_initial_state(db: Session, user_message: str, thread_id: str) -> Ag
         "step_count": 0,
         "persisted": False,
         "approval_result": None,
+        "active_agent": "general_coordinator",
+        "active_agent_label": "跨域协同专家",
+        "route_reason": "",
+        "active_tool_count": len(OPENAI_TOOLS_SCHEMA),
+        "schema_reduction_pct": 0.0,
     }
 
 
@@ -643,10 +719,10 @@ async def arun_tutor_agent(
 
     owns_client = async_client is None
     client = async_client or _create_default_async_client()
-    t_lock = _get_thread_lock(thread_id)
     try:
-        async with t_lock:
-            _touch_checkpoint_thread(thread_id)
+        async with coordinator.acquire_thread_lock(thread_id):
+            if settings.checkpointer_backend != "postgres":
+                _touch_checkpoint_thread(thread_id)
             app_graph = _build_compiled_graph(db, client)
             config = {"configurable": {"thread_id": thread_id}}
             await _clear_pending_interrupt_if_any(app_graph, config)
@@ -670,6 +746,9 @@ async def arun_tutor_agent(
                 "tool_calls": final_state["tool_calls_log"],
                 "draft_ids": final_state["draft_ids"],
                 "interrupted": is_interrupted,
+                "active_agent": final_state.get("active_agent", "general_coordinator"),
+                "active_agent_label": final_state.get("active_agent_label", "跨域协同专家"),
+                "schema_reduction_pct": final_state.get("schema_reduction_pct", 0.0),
             }
     finally:
         if owns_client:
@@ -733,10 +812,10 @@ async def stream_tutor_agent_sse(
 
     owns_client = async_client is None
     client = async_client or _create_default_async_client()
-    t_lock = _get_thread_lock(thread_id)
     try:
-        async with t_lock:
-            _touch_checkpoint_thread(thread_id)
+        async with coordinator.acquire_thread_lock(thread_id):
+            if settings.checkpointer_backend != "postgres":
+                _touch_checkpoint_thread(thread_id)
             app_graph = _build_compiled_graph(db, client)
             config = {"configurable": {"thread_id": thread_id}}
             await _clear_pending_interrupt_if_any(app_graph, config)
@@ -766,6 +845,9 @@ async def stream_tutor_agent_sse(
                     "tool_calls": values.get("tool_calls_log", []),
                     "draft_ids": values.get("draft_ids", []),
                     "interrupted": is_interrupted,
+                    "active_agent": values.get("active_agent", "general_coordinator"),
+                    "active_agent_label": values.get("active_agent_label", "跨域协同专家"),
+                    "schema_reduction_pct": values.get("schema_reduction_pct", 0.0),
                 },
             )
     except Exception as exc:
@@ -796,10 +878,10 @@ async def aresume_tutor_agent_approval(
         timeout=30.0,
         max_retries=1,
     )
-    t_lock = _get_thread_lock(thread_id)
     try:
-        async with t_lock:
-            _touch_checkpoint_thread(thread_id)
+        async with coordinator.acquire_thread_lock(thread_id):
+            if settings.checkpointer_backend != "postgres":
+                _touch_checkpoint_thread(thread_id)
             app_graph = _build_compiled_graph(db, client)
             config = {"configurable": {"thread_id": thread_id}}
             snap = await app_graph.aget_state(config)
@@ -982,5 +1064,6 @@ def get_thread_conversation(db: Session, thread_id: str) -> list[dict[str, Any]]
 
 def clear_thread_conversation(db: Session, thread_id: str) -> dict[str, Any]:
     res = db.execute(delete(AgentMessage).where(AgentMessage.thread_id == thread_id))
+    db.execute(delete(LangGraphCheckpoint).where(LangGraphCheckpoint.thread_id == thread_id))
     db.commit()
     return {"thread_id": thread_id, "deleted_messages": int(res.rowcount or 0)}

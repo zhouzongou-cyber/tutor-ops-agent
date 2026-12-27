@@ -44,11 +44,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Run Alembic migrations (0001 -> 0003)
+      - name: Run Alembic migrations (0001 -> 0004)
         run: alembic upgrade head
 
-      - name: Seed canonical baseline data
+      - name: Seed canonical baseline data & RAG policies
         run: python -m scripts.seed_data
 
-      - name: Run full pytest suite (concurrency, Decimal redlines, OR-Tools, LangGraph, Web)
+      - name: Run RAG hybrid retrieval ablation eval (zero API key)
+        run: python -m evals.rag_eval
+
+      - name: Run full pytest suite (concurrency, Decimal redlines, OR-Tools, LangGraph, RAG, MCP, Multi-Agent)
         run: pytest -v

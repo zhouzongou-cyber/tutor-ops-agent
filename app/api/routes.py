@@ -36,6 +36,8 @@ from app.schemas.dto import (
     DisruptionRequest,
     DraftDecision,
     DropInCreate,
+    KnowledgeDocUpsert,
+    KnowledgeSearchRequest,
     ReservationCreate,
     ScheduleOptimizeRequest,
     SessionCancelRequest,
@@ -1180,3 +1182,121 @@ def get_audit_logs(
 @router.get("/observability/llm-metrics")
 def get_llm_metrics(limit: int = 50, db: Session = Depends(get_db)):
     return get_llm_observability_metrics(db, limit=limit)
+
+
+# ==================== 8. V3 制度知识库 RAG、MCP 生态与多智能体架构态 ====================
+@router.get("/knowledge/docs")
+def get_knowledge_docs(db: Session = Depends(get_db)):
+    from app.services.rag_service import list_knowledge_documents
+
+    docs = list_knowledge_documents(db)
+    return {
+        "total_docs": len(docs),
+        "total_chunks": sum(d["chunk_count"] for d in docs),
+        "documents": docs,
+    }
+
+
+@router.post("/knowledge/docs")
+def upsert_knowledge_doc(
+    payload: KnowledgeDocUpsert,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    from app.services.rag_service import upsert_knowledge_document
+
+    doc = upsert_knowledge_document(
+        db,
+        doc_key=payload.doc_key.strip(),
+        title=payload.title.strip(),
+        category=payload.category.strip(),
+        content_md=payload.content_md,
+        auto_commit=True,
+    )
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="knowledge.upsert",
+        resource_type="knowledge_document",
+        resource_id=doc.doc_key,
+        summary=f"更新制度知识库文档《{doc.title}》（自动切分 {doc.chunk_count} 个语义块并完成向量化）",
+        detail={"doc_key": doc.doc_key, "chunk_count": doc.chunk_count},
+        auto_commit=True,
+    )
+    return {
+        "id": doc.id,
+        "doc_key": doc.doc_key,
+        "title": doc.title,
+        "category": doc.category,
+        "chunk_count": doc.chunk_count,
+    }
+
+
+@router.post("/knowledge/search")
+def search_knowledge_docs(payload: KnowledgeSearchRequest, db: Session = Depends(get_db)):
+    from app.services.rag_service import search_knowledge_base
+
+    return search_knowledge_base(
+        db,
+        payload.query,
+        top_k=payload.top_k,
+        mode=payload.mode,
+    )
+
+
+@router.get("/mcp/capabilities")
+async def get_mcp_capabilities():
+    from app.mcp.client_bridge import list_mcp_resources_metadata, list_mcp_tools_metadata
+
+    tools = await list_mcp_tools_metadata()
+    resources = await list_mcp_resources_metadata()
+    return {
+        "server_name": "tutor-ops-agent",
+        "protocol": "Model Context Protocol (MCP 2.x)",
+        "transport": ["stdio", "in_process_bridge"],
+        "tool_count": len(tools),
+        "resource_count": len(resources),
+        "tools": tools,
+        "resources": resources,
+    }
+
+
+@router.get("/system/architecture")
+async def get_system_architecture_status(db: Session = Depends(get_db)):
+    from app.agent.supervisor import AGENT_PROFILES
+    from app.agent.tools import OPENAI_TOOLS_SCHEMA
+    from app.core.redis_coord import coordinator
+    from app.mcp.client_bridge import list_mcp_resources_metadata, list_mcp_tools_metadata
+    from app.services.rag_service import list_knowledge_documents
+
+    docs = list_knowledge_documents(db)
+    mcp_tools = await list_mcp_tools_metadata()
+    mcp_resources = await list_mcp_resources_metadata()
+    return {
+        "version": "V3",
+        "checkpointer_backend": settings.checkpointer_backend,
+        "coordinator": coordinator.get_backend_status(),
+        "rag": {
+            "total_docs": len(docs),
+            "total_chunks": sum(d["chunk_count"] for d in docs),
+            "pipeline": "Markdown Structure-Aware Chunking -> Dense + BM25 Hybrid -> RRF (k=60) -> Cross-Signal Rerank -> Citation",
+        },
+        "mcp": {
+            "server_name": "tutor-ops-agent",
+            "tool_count": len(mcp_tools),
+            "resource_count": len(mcp_resources),
+        },
+        "multi_agent": {
+            "total_tools": len(OPENAI_TOOLS_SCHEMA),
+            "specialists": [
+                {
+                    "role": role,
+                    "label": meta["label"],
+                    "tool_count": len(meta["tool_names"]),
+                    "description": meta["description"],
+                }
+                for role, meta in AGENT_PROFILES.items()
+            ],
+        },
+    }

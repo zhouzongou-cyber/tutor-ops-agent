@@ -169,3 +169,16 @@ class AgentResumeRequest(BaseModel):
     action: Literal["confirm", "reject"] = "confirm"
     draft_id: str | None = None
     selected_option_index: int = 0
+
+
+class KnowledgeDocUpsert(BaseModel):
+    doc_key: str = Field(..., min_length=2, max_length=64)
+    title: str = Field(..., min_length=2, max_length=160)
+    category: str = Field(default="policy", max_length=32)
+    content_md: str = Field(..., min_length=10)
+
+
+class KnowledgeSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=300)
+    top_k: int = Field(default=4, ge=1, le=10)
+    mode: Literal["hybrid_rerank", "dense", "bm25"] = "hybrid_rerank"

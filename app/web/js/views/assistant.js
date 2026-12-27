@@ -33,6 +33,10 @@ const SCENARIOS = [
     prompt: "李湘老师今天下午的数学班讲了全等三角形，小刚请假了，小明迟到十分钟，其他人全勤，帮我录一下考勤",
   },
   {
+    tag: "混合检索 RAG · 制度问答与引用溯源",
+    prompt: "教室外租押金是多少？如果提前不到 24 小时取消怎么扣费？",
+  },
+  {
     tag: "真·多轮记忆 · 缺参反问续聊",
     prompt: "帮我登记一下明天教室外租",
   },
@@ -512,6 +516,7 @@ export function renderAssistantView(container) {
           <span class="thinking-text">正在连接 LangGraph 状态机...</span>
         </div>
 
+        <div class="route-pill hidden" style="margin-bottom:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"></div>
         <div class="tool-trace-box hidden">
           <div class="tool-trace-summary">
             <span class="trace-title">🔧 Tool 调用追踪 (0)</span>
@@ -529,6 +534,7 @@ export function renderAssistantView(container) {
 
     const thinkingEl = row.querySelector(".thinking-pill");
     const thinkingTxt = row.querySelector(".thinking-text");
+    const routePill = row.querySelector(".route-pill");
     const traceBox = row.querySelector(".tool-trace-box");
     const traceSummary = row.querySelector(".tool-trace-summary");
     const traceTitle = row.querySelector(".trace-title");
@@ -556,7 +562,15 @@ export function renderAssistantView(container) {
         thread_id: activeThreadId,
         signal: abortController.signal,
         onEvent: (event, payload) => {
-          if (event === "status") {
+          if (event === "route") {
+            if (routePill) {
+              routePill.classList.remove("hidden");
+              routePill.innerHTML = `
+                <span class="badge badge-purple">🤖 Supervisor 路由：${escapeHtml(payload.agent_label || payload.agent_role)}</span>
+                <span class="badge badge-slate">挂载 ${escapeHtml(payload.tool_count)}/${escapeHtml(payload.total_tool_count)} 工具（Schema -${escapeHtml(payload.schema_reduction_pct)}%）</span>
+              `;
+            }
+          } else if (event === "status") {
             thinkingEl.classList.remove("hidden");
             thinkingTxt.textContent = payload.message || "正在思考...";
           } else if (event === "tool_start") {

@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.domain import Classroom, Student, Teacher
+from app.services.rag_service import sync_default_policy_documents
 from app.services.reservation_service import create_reservation, create_scheduled_session
 
 
@@ -15,8 +16,11 @@ def seed():
     tomorrow = today + timedelta(days=1)
 
     try:
+        rag_stats = sync_default_policy_documents(db)
         if db.scalar(select(Classroom).limit(1)):
-            print("数据库已有初始数据，跳过重复灌入。")
+            print(
+                f"数据库已有初始排课数据，跳过重复灌入；制度知识库已就绪（{rag_stats['total_docs']} 篇 / {rag_stats['total_chunks']} 切片）。"
+            )
             return
 
         # 1. 4套房 8教室（1间唯一投屏大教室 102-外，4间容量>=10，每间最少6人，全有空调）

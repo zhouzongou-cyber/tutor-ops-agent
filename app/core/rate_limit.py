@@ -45,5 +45,7 @@ agent_rate_limiter = SlidingWindowRateLimiter(window_seconds=60.0)
 
 
 def enforce_agent_rate_limit(request: Request) -> None:
+    from app.core.redis_coord import coordinator
+
     client_host = request.client.host if request.client else "local"
-    agent_rate_limiter.check(client_host, settings.agent_rate_limit_per_minute)
+    coordinator.check_rate_limit(client_host, settings.agent_rate_limit_per_minute)

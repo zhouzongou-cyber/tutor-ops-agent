@@ -87,6 +87,12 @@ def get_llm_observability_metrics(db: Session, limit: int = 50) -> dict:
                 if isinstance(t_name, str) and t_name:
                     tool_counter[t_name] += 1
 
+    all_roles = db.scalars(select(LLMCallLog.agent_role)).all()
+    role_counter: Counter[str] = Counter()
+    for role in all_roles:
+        if isinstance(role, str) and role:
+            role_counter[role] += 1
+
     recent_rows = db.scalars(
         select(LLMCallLog).order_by(LLMCallLog.id.desc()).limit(max(1, min(limit, 200)))
     ).all()
@@ -99,11 +105,13 @@ def get_llm_observability_metrics(db: Session, limit: int = 50) -> dict:
         "total_tokens": int(agg_row[4] or 0),
         "error_count": int(error_count),
         "tool_usage_distribution": dict(tool_counter.most_common()),
+        "agent_role_distribution": dict(role_counter.most_common()),
         "recent_calls": [
             {
                 "id": r.id,
                 "thread_id": r.thread_id,
                 "model": r.model,
+                "agent_role": r.agent_role,
                 "latency_ms": r.latency_ms,
                 "prompt_tokens": r.prompt_tokens,
                 "completion_tokens": r.completion_tokens,

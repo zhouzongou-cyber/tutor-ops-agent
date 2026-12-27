@@ -11,7 +11,7 @@ def test_fastapi_hosts_v2_five_view_web_workbench():
     root_resp = client.get("/")
     assert root_resp.status_code == 200
     html = root_resp.text
-    for view_key in ("assistant", "schedule", "resources", "finance", "observability"):
+    for view_key in ("assistant", "schedule", "resources", "finance", "knowledge", "observability"):
         assert f'data-view="{view_key}"' in html
     assert 'id="role-btn-admin"' in html
     assert 'id="role-btn-teacher"' in html
@@ -25,6 +25,7 @@ def test_fastapi_hosts_v2_five_view_web_workbench():
         "/static/js/views/schedule.js",
         "/static/js/views/resources.js",
         "/static/js/views/finance.js",
+        "/static/js/views/knowledge.js",
         "/static/js/views/observability.js",
     ]
     for asset in static_assets:
