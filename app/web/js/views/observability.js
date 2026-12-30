@@ -1,6 +1,6 @@
-import { apiRequest, getAuthToken, getCurrentRole, loginAsRole } from "../api.js?v=4.0.1";
-import { syncRoleUI } from "../app.js?v=4.0.1";
-import { escapeHtml, showToast } from "../utils.js?v=4.0.1";
+import { apiRequest, getAuthToken, getCurrentRole, loginAsRole } from "../api.js?v=5.0.0";
+import { syncRoleUI } from "../app.js?v=5.0.0";
+import { escapeHtml, showToast } from "../utils.js?v=5.0.0";
 
 function actionBadgeClass(action) {
   if (
@@ -124,7 +124,7 @@ export async function renderObservabilityView(container) {
                         return `
                           <div class="bar-row">
                             <div class="bar-label" title="${escapeHtml(roleKey)}">${escapeHtml(lbl)}</div>
-                            <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:#1c1917;"></div></div>
+                            <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:#a5b4fc;"></div></div>
                             <div class="bar-count">${count} 次</div>
                           </div>
                         `;

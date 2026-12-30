@@ -1,4 +1,4 @@
-import { apiRequest, getCurrentRole, refreshPendingDraftBadge, setCurrentRole, streamAgentChat } from "../api.js?v=4.0.1";
+import { apiRequest, getCurrentRole, refreshPendingDraftBadge, setCurrentRole, streamAgentChat } from "../api.js?v=5.0.0";
 import {
   actionTypeLabel,
   escapeHtml,
@@ -6,39 +6,35 @@ import {
   renderMarkdown,
   showToast,
   showWechatNoticeModal,
-} from "../utils.js?v=4.0.1";
+} from "../utils.js?v=5.0.0";
 
 let activeThreadId = localStorage.getItem("tutor_ops_thread_id") || `thread-${Math.random().toString(36).slice(2, 8)}`;
 let abortController = null;
 
 const SCENARIOS = [
   {
-    tag: "应急调课 · 三级重排 + 涨价预警",
+    tag: "应急调课与涨价提醒",
     prompt: "李湘老师明天下午去看病了，下午三点的课给他换到早上来",
   },
   {
-    tag: "5 槽位 OR 查询 · Bad Case 修复演示",
+    tag: "多条件查空教室",
     prompt: "查一下今天有哪些带投屏或者能坐10人的空教室",
   },
   {
-    tag: "设备故障 · 同套房平替教室",
+    tag: "教室故障应急平替",
     prompt: "102-外教室空调坏了，今天下午周强老师的物理课怎么处理？",
   },
   {
-    tag: "外部出租 · 统一资源防撞",
+    tag: "教室外部出租校验",
     prompt: "今天下午1点到5点，201-里教室能租给外面的棋社吗？",
   },
   {
-    tag: "口语化考勤 · 请假挂起待补进度",
+    tag: "口语考勤与缺课补进度",
     prompt: "李湘老师今天下午的数学班讲了全等三角形，小刚请假了，小明迟到十分钟，其他人全勤，帮我录一下考勤",
   },
   {
-    tag: "混合检索 RAG · 制度问答与引用溯源",
+    tag: "机构规章制度问答",
     prompt: "教室外租押金是多少？如果提前不到 24 小时取消怎么扣费？",
-  },
-  {
-    tag: "真·多轮记忆 · 缺参反问续聊",
-    prompt: "帮我登记一下明天教室外租",
   },
 ];
 
@@ -79,7 +75,7 @@ function buildDraftSummaryDetails(draft) {
   }
   if (onboardParts.length > 0) {
     blocks.push(
-      `<div style="background:var(--success-soft);border:1px solid var(--success-border);color:#065f46;padding:6px 10px;border-radius:6px;font-size:12px;font-weight:600;margin:6px 0;">🆕 管理员确认后将自动同步建档：${escapeHtml(onboardParts.join(" ｜ "))}</div>`
+      `<div style="background:var(--success-soft);border:1px solid var(--success-border);color:var(--success);padding:6px 10px;border-radius:6px;font-size:12px;font-weight:600;margin:6px 0;">管理员确认后将自动同步建档：${escapeHtml(onboardParts.join(" ｜ "))}</div>`
     );
   }
 
@@ -187,8 +183,8 @@ export function createHitlDraftCardElement(draft, { onUpdated = null } = {}) {
         ? `
         ${
           getCurrentRole() === "teacher"
-            ? `<div style="font-size:12px;color:#b45309;background:var(--warning-soft);border:1px solid var(--warning-border);padding:6px 10px;border-radius:6px;margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <span>👩‍🏫 申请草案已生成！当前为「任课老师」视角，最终是否同意需由管理员（姑姑）审批拍板。</span>
+            ? `<div style="font-size:12px;color:var(--warning);background:var(--warning-soft);border:1px solid var(--warning-border);padding:6px 10px;border-radius:6px;margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span>申请草案已生成，当前为「任课老师」视角，须由管理员拍板生效。</span>
                 <button type="button" class="btn btn-sm hitl-switch-admin-btn" style="padding:2px 8px;font-size:11.5px;">切至管理员审批</button>
               </div>`
             : ""
@@ -311,9 +307,9 @@ export function renderAssistantView(container) {
   function renderEmptyHero() {
     messagesEl.innerHTML = `
       <div class="chat-hero">
-        <div class="chat-hero-eyebrow">TUTOROPS V4 · OPERATIONS COPILOT</div>
-        <h2>教务智能调度与制度问答工作台</h2>
-        <p>所有查房、排课、代课涨价核算均经由确定性工具与 PostgreSQL GiST 防撞约束执行；任意写库指令强制挂起等待管理员审批落库。</p>
+        <div class="chat-hero-eyebrow">TUTOROPS V5 · AI OPERATIONS COPILOT</div>
+        <h2>教务智能调度与制度问答</h2>
+        <p>自然语言驱动查房、排课、调课、考勤结算与制度检索；所有写库指令均受人工审批与防撞约束保护。</p>
         <div class="scenario-grid">
           ${SCENARIOS.map(
             (s, i) => `

@@ -1,5 +1,5 @@
-import { apiRequest } from "../api.js?v=4.0.1";
-import { closeModal, escapeHtml, openModal, showToast } from "../utils.js?v=4.0.1";
+import { apiRequest } from "../api.js?v=5.0.0";
+import { closeModal, escapeHtml, openModal, showToast } from "../utils.js?v=5.0.0";
 
 let activeResTab = "classrooms";
 
@@ -21,9 +21,9 @@ export async function renderResourcesView(container) {
     <div class="page-pad">
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
         <div class="tabs-bar" id="res-tabs">
-          <button class="tab-btn ${activeResTab === "classrooms" ? "active" : ""}" data-tab="classrooms">🏫 教室资产配置</button>
-          <button class="tab-btn ${activeResTab === "teachers" ? "active" : ""}" data-tab="teachers">👨‍🏫 老师与课酬策略</button>
-          <button class="tab-btn ${activeResTab === "students" ? "active" : ""}" data-tab="students">🎒 学生档案管理</button>
+          <button class="tab-btn ${activeResTab === "classrooms" ? "active" : ""}" data-tab="classrooms">教室资产</button>
+          <button class="tab-btn ${activeResTab === "teachers" ? "active" : ""}" data-tab="teachers">师资与课酬</button>
+          <button class="tab-btn ${activeResTab === "students" ? "active" : ""}" data-tab="students">学生档案</button>
         </div>
         <div id="res-primary-action"></div>
       </div>
@@ -242,10 +242,82 @@ export async function renderResourcesView(container) {
     );
   }
 
+  function openCsvImportModal(kind) {
+    const isTeacher = kind === "teachers";
+    const title = isTeacher ? "批量导入老师（CSV / Excel）" : "批量导入学生（CSV / Excel）";
+    const sample = isTeacher
+      ? "name,subject,tier,fixed_or_base_fee\n王明远,数学,part_time,200\n赵敏,物理,pro,1200"
+      : "name,grade_level,parent_contact\n陈一鸣,初二,13800138001\n林语桐,初三,13900139002";
+
+    openModal(
+      title,
+      `
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:7px;background:var(--bg-elevated);border:1px solid var(--border);">
+            <span style="font-size:12px;color:var(--text-secondary);">支持上传 Excel 另存的 UTF-8 CSV 文件，或直接粘贴表格文本（自动跳过重名存量记录）</span>
+            <a class="btn btn-sm" href="/api/v1/import/template/${kind}" target="_blank">下载 CSV 模板</a>
+          </div>
+          <div class="form-group">
+            <label class="form-label">选择本地 CSV 文件（可选）</label>
+            <input type="file" id="csv-file-input" accept=".csv,text/csv" class="input" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">CSV 预览与编辑</label>
+            <textarea class="textarea" id="csv-text-input" rows="6" style="font-family:Consolas,monospace;font-size:12px;">${escapeHtml(sample)}</textarea>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn" id="csv-cancel-btn">取消</button>
+            <button type="button" class="btn btn-primary" id="csv-submit-btn">开始批量导入</button>
+          </div>
+        </div>
+      `,
+      {
+        onMount: (root) => {
+          const fileInput = root.querySelector("#csv-file-input");
+          const textInput = root.querySelector("#csv-text-input");
+          root.querySelector("#csv-cancel-btn")?.addEventListener("click", closeModal);
+          fileInput?.addEventListener("change", () => {
+            const f = fileInput.files?.[0];
+            if (!f) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              textInput.value = String(reader.result || "");
+            };
+            reader.readAsText(f, "utf-8");
+          });
+          root.querySelector("#csv-submit-btn")?.addEventListener("click", async () => {
+            const csvText = (textInput.value || "").trim();
+            if (!csvText) {
+              showToast("请先上传或输入 CSV 内容", "warning");
+              return;
+            }
+            const res = await apiRequest(`/import/${kind}`, {
+              method: "POST",
+              body: { csv_text: csvText },
+            });
+            showToast(
+              `批量导入完成：成功新增 ${res.created_count} 条，跳过重复 ${(res.skipped || []).length} 条`,
+              "success",
+              4200
+            );
+            closeModal();
+            if (isTeacher) loadTeachersTab();
+            else loadStudentsTab();
+          });
+        },
+      }
+    );
+  }
+
   // ==================== Tab 2: 老师与课酬策略 ====================
   async function loadTeachersTab() {
     const teachers = await apiRequest("/teachers");
-    actionSlot.innerHTML = `<button class="btn btn-primary" id="add-teacher-btn">+ 新增老师与课酬配置</button>`;
+    actionSlot.innerHTML = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn" id="import-teachers-btn">批量导入 CSV</button>
+        <button class="btn btn-primary" id="add-teacher-btn">+ 新增老师</button>
+      </div>
+    `;
     kpiArea.innerHTML = "";
 
     tableCard.innerHTML = `
@@ -293,6 +365,7 @@ export async function renderResourcesView(container) {
       </div>
     `;
 
+    actionSlot.querySelector("#import-teachers-btn")?.addEventListener("click", () => openCsvImportModal("teachers"));
     actionSlot.querySelector("#add-teacher-btn")?.addEventListener("click", () => openTeacherModal(null));
     tableCard.querySelectorAll(".edit-teacher-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -436,7 +509,12 @@ export async function renderResourcesView(container) {
   // ==================== Tab 3: 学生档案 ====================
   async function loadStudentsTab() {
     const students = await apiRequest("/students");
-    actionSlot.innerHTML = `<button class="btn btn-primary" id="add-stu-btn">+ 新增学生档案</button>`;
+    actionSlot.innerHTML = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn" id="import-students-btn">批量导入 CSV</button>
+        <button class="btn btn-primary" id="add-stu-btn">+ 新增学生</button>
+      </div>
+    `;
     kpiArea.innerHTML = "";
 
     tableCard.innerHTML = `
@@ -476,6 +554,7 @@ export async function renderResourcesView(container) {
       </div>
     `;
 
+    actionSlot.querySelector("#import-students-btn")?.addEventListener("click", () => openCsvImportModal("students"));
     actionSlot.querySelector("#add-stu-btn")?.addEventListener("click", () => openStudentModal(null));
     tableCard.querySelectorAll(".edit-stu-btn").forEach((btn) => {
       btn.addEventListener("click", () => {

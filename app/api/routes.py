@@ -42,6 +42,7 @@ from app.schemas.dto import (
     ClassroomCreate,
     ClassroomOut,
     ClassroomUpdate,
+    CsvImportRequest,
     DisruptionRequest,
     DraftDecision,
     DropInCreate,
@@ -183,6 +184,202 @@ def get_auth_profile(actor: ActorContext = Depends(get_current_actor)):
         "tenant_id": actor.tenant_id,
         "auth_method": actor.auth_method,
     }
+
+
+@router.get("/dashboard/summary")
+def get_dashboard_summary(
+    target_date: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """V5 首页教务工作台实时经营聚合接口（单请求返回今日课次、待审批草案、待补进度、待收账单与设备预警）"""
+    tz = settings.tz
+    day = target_date or datetime.now(tz).date()
+    day_start = datetime.combine(day, time(0, 0), tzinfo=tz)
+    day_end = datetime.combine(day + timedelta(days=1), time(0, 0), tzinfo=tz)
+
+    today_sessions = list(
+        db.scalars(
+            select(ClassSession)
+            .where(ClassSession.start_time >= day_start, ClassSession.start_time < day_end)
+            .order_by(ClassSession.start_time.asc())
+        ).all()
+    )
+    pending_drafts = list(
+        db.scalars(
+            select(AgentActionDraft)
+            .where(AgentActionDraft.status == "pending")
+            .order_by(AgentActionDraft.created_at.desc())
+            .limit(8)
+        ).all()
+    )
+    pending_catchups = list_all_pending_catchups(db)
+    unpaid_bills = list(
+        db.scalars(select(SettlementBill).where(SettlementBill.status == "unpaid")).all()
+    )
+    rooms = list(db.scalars(select(Classroom).order_by(Classroom.suite_name, Classroom.code)).all())
+    broken_rooms = [r.code for r in rooms if r.ac_status != "normal"]
+    teacher_cnt = len(db.scalars(select(Teacher.id)).all())
+    student_cnt = len(db.scalars(select(Student.id)).all())
+
+    return {
+        "date": str(day),
+        "metrics": {
+            "today_sessions_count": len(today_sessions),
+            "today_completed_count": sum(1 for s in today_sessions if s.status == "completed"),
+            "pending_drafts_count": len(pending_drafts),
+            "pending_catchups_count": len(pending_catchups),
+            "unpaid_bills_count": len(unpaid_bills),
+            "unpaid_amount_total": str(sum((b.total_amount for b in unpaid_bills), 0)),
+            "broken_rooms": broken_rooms,
+            "total_classrooms": len(rooms),
+            "total_teachers": teacher_cnt,
+            "total_students": student_cnt,
+        },
+        "pending_drafts": [
+            {
+                "id": d.id,
+                "thread_id": d.thread_id,
+                "action_type": d.action_type,
+                "summary": d.summary,
+                "status": d.status,
+                "validation_report": d.validation_report_json,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            }
+            for d in pending_drafts
+        ],
+        "today_sessions": [_serialize_session(s) for s in today_sessions],
+        "pending_catchups": pending_catchups[:6],
+    }
+
+
+@router.get("/import/template/{kind}")
+def download_import_template(kind: str):
+    """下载带 UTF-8 BOM 的 Excel 兼容批量导入 CSV 模板（students | teachers）"""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    if kind == "students":
+        writer.writerow(["name", "grade_level", "parent_contact"])
+        writer.writerow(["陈一鸣", "初二", "13800138001"])
+        writer.writerow(["林语桐", "初三", "13900139002"])
+    elif kind == "teachers":
+        writer.writerow(["name", "subject", "tier", "fixed_or_base_fee"])
+        writer.writerow(["王明远", "数学", "part_time", "200"])
+        writer.writerow(["赵敏", "物理", "pro", "1200"])
+    else:
+        raise ValidationError("模板类型仅支持 students 或 teachers")
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="tutorops_{kind}_template.csv"'},
+    )
+
+
+@router.post("/import/students")
+def batch_import_students(
+    payload: CsvImportRequest,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """批量导入学生 CSV（自动跳过同名存量记录并记录审计日志）"""
+    raw = payload.csv_text.lstrip("\ufeff").strip()
+    reader = csv.DictReader(io.StringIO(raw))
+    existing_names = {n.strip() for n in db.scalars(select(Student.name)).all() if n}
+    created: list[str] = []
+    skipped: list[str] = []
+    errors: list[str] = []
+
+    for idx, row in enumerate(reader, start=2):
+        name = (row.get("name") or row.get("姓名") or "").strip()
+        grade = (row.get("grade_level") or row.get("年级") or "初二").strip() or "初二"
+        contact = (row.get("parent_contact") or row.get("家长联系方式") or "").strip() or None
+        if not name:
+            errors.append(f"第 {idx} 行缺少姓名(name)")
+            continue
+        if name in existing_names:
+            skipped.append(name)
+            continue
+        db.add(Student(name=name, grade_level=grade, parent_contact=contact))
+        existing_names.add(name)
+        created.append(name)
+
+    if created:
+        record_audit_log(
+            db,
+            actor_role=actor.role,
+            actor_name=actor.name,
+            action="student.batch_import",
+            resource_type="student",
+            resource_id=str(len(created)),
+            summary=f"CSV 批量导入 {len(created)} 名学生（跳过重复 {len(skipped)} 名）",
+            detail={"created": created, "skipped": skipped},
+        )
+    db.commit()
+    return {"created_count": len(created), "created": created, "skipped": skipped, "errors": errors}
+
+
+@router.post("/import/teachers")
+def batch_import_teachers(
+    payload: CsvImportRequest,
+    actor: ActorContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """批量导入老师 CSV（自动按 tier 生成标准课酬策略，跳过同名存量记录）"""
+    raw = payload.csv_text.lstrip("\ufeff").strip()
+    reader = csv.DictReader(io.StringIO(raw))
+    existing_names = {n.strip() for n in db.scalars(select(Teacher.name)).all() if n}
+    created: list[str] = []
+    skipped: list[str] = []
+    errors: list[str] = []
+
+    for idx, row in enumerate(reader, start=2):
+        name = (row.get("name") or row.get("姓名") or "").strip()
+        subject = (row.get("subject") or row.get("科目") or "数学").strip() or "数学"
+        tier_raw = (row.get("tier") or row.get("级别") or "part_time").strip().lower()
+        tier = "pro" if tier_raw in ("pro", "专业", "专业老师") else "part_time"
+        fee_raw = (row.get("fixed_or_base_fee") or row.get("课酬") or "").strip()
+        if not name:
+            errors.append(f"第 {idx} 行缺少姓名(name)")
+            continue
+        if name in existing_names:
+            skipped.append(name)
+            continue
+        try:
+            fee_val = int(float(fee_raw)) if fee_raw else (1200 if tier == "pro" else 200)
+        except ValueError:
+            fee_val = 1200 if tier == "pro" else 200
+
+        if tier == "pro":
+            strategy = "fixed_per_session"
+            cfg = {"fixed": fee_val}
+        else:
+            strategy = "headcount_tiered"
+            cfg = {
+                "one_on_one": fee_val,
+                "small_class_base": max(fee_val + 50, 250),
+                "tiers": [
+                    {"min": 1, "max": 4, "amount": max(fee_val + 50, 250)},
+                    {"min": 5, "max": 8, "amount": max(fee_val + 100, 300)},
+                    {"min": 9, "max": 20, "amount": max(fee_val + 150, 350)},
+                ],
+            }
+        db.add(Teacher(name=name, subject=subject, tier=tier, payout_strategy=strategy, payout_config=cfg))
+        existing_names.add(name)
+        created.append(name)
+
+    if created:
+        record_audit_log(
+            db,
+            actor_role=actor.role,
+            actor_name=actor.name,
+            action="teacher.batch_import",
+            resource_type="teacher",
+            resource_id=str(len(created)),
+            summary=f"CSV 批量导入 {len(created)} 名老师（跳过重复 {len(skipped)} 名）",
+            detail={"created": created, "skipped": skipped},
+        )
+    db.commit()
+    return {"created_count": len(created), "created": created, "skipped": skipped, "errors": errors}
 
 
 @router.get("/sessions/export.csv")

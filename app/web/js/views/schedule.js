@@ -1,4 +1,4 @@
-import { apiRequest, refreshPendingDraftBadge } from "../api.js?v=4.0.1";
+import { apiRequest, refreshPendingDraftBadge } from "../api.js?v=5.0.0";
 import {
   closeModal,
   escapeHtml,
@@ -7,8 +7,8 @@ import {
   showToast,
   showWechatNoticeModal,
   todayStr,
-} from "../utils.js?v=4.0.1";
-import { createHitlDraftCardElement } from "./assistant.js?v=4.0.1";
+} from "../utils.js?v=5.0.0";
+import { createHitlDraftCardElement } from "./assistant.js?v=5.0.0";
 
 const STANDARD_SLOTS = [
   { index: 0, start: "08:00", end: "10:00", sh: 8, eh: 10, label: "上午一", sub: "08:00-10:00" },
@@ -50,12 +50,12 @@ export async function renderScheduleView(container) {
       </div>
 
       <div class="board-legend" style="margin-bottom:12px;">
-        <span><i class="legend-dot" style="background:#1e4d6b;"></i>已排课次（点击查看 / 插班 / 点名 / 调课）</span>
-        <span><i class="legend-dot" style="background:#166534;"></i>已完成考勤计费</span>
-        <span><i class="legend-dot" style="background:#9a5b13;"></i>外部按段出租</span>
-        <span><i class="legend-dot" style="background:#b43425;"></i>空调故障停排</span>
-        <span><i class="legend-dot" style="background:#cfc9bc;"></i>午/晚饭禁排红线</span>
-        <span style="margin-left:auto;color:var(--primary);font-weight:600;">点击任意空白槽位可快速排课</span>
+        <span><i class="legend-dot" style="background:#3b82f6;"></i>已排课次（点击查看 / 插班 / 点名 / 调课）</span>
+        <span><i class="legend-dot" style="background:#10b981;"></i>已完成考勤计费</span>
+        <span><i class="legend-dot" style="background:#f59e0b;"></i>外部按段出租</span>
+        <span><i class="legend-dot" style="background:#ef4444;"></i>空调故障停排</span>
+        <span><i class="legend-dot" style="background:#52525b;"></i>午/晚饭禁排红线</span>
+        <span style="margin-left:auto;color:#a5b4fc;font-weight:600;">点击任意空白槽位可快速排课</span>
       </div>
 
       <div class="schedule-matrix-wrap" id="matrix-holder">

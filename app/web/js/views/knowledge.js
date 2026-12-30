@@ -1,5 +1,5 @@
-import { apiRequest } from "../api.js?v=4.0.1";
-import { escapeHtml, openModal, closeModal, showToast } from "../utils.js?v=4.0.1";
+import { apiRequest } from "../api.js?v=5.0.0";
+import { escapeHtml, openModal, closeModal, showToast } from "../utils.js?v=5.0.0";
 
 const SAMPLE_QUERIES = [
   "教室外租押金多少？提前取消怎么扣费？",
@@ -87,7 +87,7 @@ export async function renderKnowledgeView(container) {
             ${docs
               .map(
                 (d) => `
-                  <div style="border:1px solid var(--border);border-radius:8px;padding:11px 13px;background:#faf9f6;">
+                  <div style="border:1px solid var(--border);border-radius:8px;padding:11px 13px;background:var(--bg-elevated);">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                       <strong style="font-size:13.5px;">${escapeHtml(d.title)}</strong>
                       <span class="badge badge-blue">${d.chunk_count} 个语义切片</span>
@@ -95,7 +95,7 @@ export async function renderKnowledgeView(container) {
                     <div style="font-size:11.5px;color:var(--text-muted);margin:3px 0 6px;">
                       doc_key: <code>${escapeHtml(d.doc_key)}</code> · 分类: ${escapeHtml(d.category)}
                     </div>
-                    <pre style="white-space:pre-wrap;font-size:12px;color:var(--text-secondary);max-height:110px;overflow-y:auto;background:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;margin:0;">${escapeHtml(d.content_md)}</pre>
+                    <pre style="white-space:pre-wrap;font-size:12px;color:var(--text-secondary);max-height:110px;overflow-y:auto;background:var(--bg-app);border:1px solid var(--border);border-radius:6px;padding:8px;margin:0;">${escapeHtml(d.content_md)}</pre>
                   </div>
                 `
               )
@@ -113,7 +113,7 @@ export async function renderKnowledgeView(container) {
               <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px;">
                 支持外部 Cursor / Trae / Claude 直接通过 JSON-RPC 2.0 远程接入：
               </div>
-              <pre style="background:#1c1917;color:#f5f3ee;padding:10px 12px;border-radius:7px;font-size:11.5px;overflow-x:auto;margin-bottom:11px;">POST ${escapeHtml(mcpUrl)}
+              <pre style="background:var(--bg-app);border:1px solid var(--border);color:#c7d2fe;padding:10px 12px;border-radius:7px;font-size:11.5px;overflow-x:auto;margin-bottom:11px;">POST ${escapeHtml(mcpUrl)}
 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}</pre>
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
                 ${mcpTools
@@ -139,7 +139,7 @@ export async function renderKnowledgeView(container) {
               ${specialists
                 .map(
                   (sp) => `
-                    <div style="border:1px solid var(--border);border-radius:7px;padding:9px 11px;background:#faf9f6;">
+                    <div style="border:1px solid var(--border);border-radius:7px;padding:9px 11px;background:var(--bg-elevated);">
                       <div style="display:flex;justify-content:space-between;align-items:center;">
                         <strong style="font-size:13px;">${escapeHtml(sp.label)} <code style="font-size:11px;color:var(--text-muted);">${escapeHtml(sp.role)}</code></strong>
                         <span class="badge badge-green">挂载 ${sp.tool_count} 工具</span>
@@ -203,9 +203,9 @@ export async function renderKnowledgeView(container) {
           ${hits
             .map(
               (h, idx) => `
-                <div style="border:1px solid var(--border);border-left:3.5px solid var(--primary);border-radius:7px;padding:10px 12px;background:#fff;">
+                <div style="border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:7px;padding:10px 12px;background:var(--bg-elevated);">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-                    <strong style="font-size:13px;color:var(--primary);">#${idx + 1} ${escapeHtml(h.citation)}</strong>
+                    <strong style="font-size:13px;color:#c7d2fe;">#${idx + 1} ${escapeHtml(h.citation)}</strong>
                     <div style="display:flex;gap:5px;flex-wrap:wrap;">
                       <span class="badge badge-green">Final ${h.scores.final}</span>
                       <span class="badge badge-blue">Dense ${h.scores.dense}</span>

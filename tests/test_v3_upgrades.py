@@ -584,3 +584,50 @@ def test_v4_jwt_auth_mcp_streamable_http_and_csv_export():
     assert "avg_ttft_ms" in obs
     assert "p95_latency_ms" in obs
     assert "total_estimated_cost_usd" in obs
+
+
+def test_v5_dashboard_summary_and_csv_batch_import():
+    """验证 V5 首页工作台聚合接口、CSV 模板下载与管理员批量导入（含重复跳过与 RBAC 拦截）"""
+    r_dash = client.get("/api/v1/dashboard/summary")
+    assert r_dash.status_code == 200
+    body = r_dash.json()
+    assert "metrics" in body
+    assert "today_sessions" in body
+    assert "pending_drafts" in body
+    assert body["metrics"]["total_classrooms"] >= 1
+
+    for kind in ("students", "teachers"):
+        r_tpl = client.get(f"/api/v1/import/template/{kind}")
+        assert r_tpl.status_code == 200
+        assert r_tpl.content.startswith(b"\xef\xbb\xbf")
+
+    # 老师角色尝试批量导入学生必须 403 拦截
+    r_forbid = client.post(
+        "/api/v1/import/students",
+        headers={"X-User-Role": "teacher"},
+        json={"csv_text": "name,grade_level,parent_contact\n越权测试生,初二,13800000000"},
+    )
+    assert r_forbid.status_code == 403
+
+    # 管理员批量导入并验证二次重复自动跳过，随后清理测试数据
+    unique_stu = f"批量导入生_{uuid.uuid4().hex[:6]}"
+    csv_payload = f"name,grade_level,parent_contact\n{unique_stu},初三,13911112222\n"
+    r_imp1 = client.post("/api/v1/import/students", json={"csv_text": csv_payload})
+    assert r_imp1.status_code == 200
+    assert r_imp1.json()["created_count"] == 1
+
+    r_imp2 = client.post("/api/v1/import/students", json={"csv_text": csv_payload})
+    assert r_imp2.status_code == 200
+    assert r_imp2.json()["created_count"] == 0
+    assert unique_stu in r_imp2.json()["skipped"]
+
+    from app.models.domain import Student
+
+    db = SessionLocal()
+    try:
+        stu = db.scalar(select(Student).where(Student.name == unique_stu))
+        if stu:
+            db.delete(stu)
+            db.commit()
+    finally:
+        db.close()

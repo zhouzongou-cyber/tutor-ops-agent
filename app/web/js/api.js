@@ -1,8 +1,9 @@
-import { showToast } from "./utils.js?v=4.0.1";
+import { showToast } from "./utils.js?v=5.0.0";
 
 const API_PREFIX = "/api/v1";
 const ROLE_KEY = "tutor_ops_active_role";
 const TOKEN_KEY = "tutor_ops_jwt_token";
+const USER_KEY = "tutor_ops_user_info";
 
 const DEMO_CREDENTIALS = {
   admin: { username: "admin", password: "admin123" },
@@ -11,6 +12,13 @@ const DEMO_CREDENTIALS = {
 
 let currentRole = localStorage.getItem(ROLE_KEY) === "teacher" ? "teacher" : "admin";
 let accessToken = localStorage.getItem(TOKEN_KEY) || "";
+let currentUser = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(USER_KEY) || "null");
+  } catch {
+    return null;
+  }
+})();
 const roleListeners = new Set();
 
 export function getCurrentRole() {
@@ -21,40 +29,57 @@ export function getAuthToken() {
   return accessToken;
 }
 
+export function getAuthUser() {
+  return currentUser || { username: currentRole, role: currentRole, name: currentRole === "admin" ? "教务管理员(姑姑)" : "任课老师" };
+}
+
 export function setCurrentRole(role) {
   currentRole = role === "teacher" ? "teacher" : "admin";
   localStorage.setItem(ROLE_KEY, currentRole);
   roleListeners.forEach((fn) => fn(currentRole));
 }
 
+export function logoutSession() {
+  accessToken = "";
+  currentUser = null;
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+export async function loginWithCredentials(username, password) {
+  const resp = await fetch(`${API_PREFIX}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error || `登录失败 (HTTP ${resp.status})`);
+  }
+  accessToken = data.access_token || "";
+  currentUser = data.user || null;
+  localStorage.setItem(TOKEN_KEY, accessToken);
+  if (currentUser) {
+    localStorage.setItem(USER_KEY, JSON.stringify(currentUser));
+  }
+  setCurrentRole(data.user?.role || "admin");
+  return { ok: true, auth_method: "jwt", user: currentUser };
+}
+
 export async function loginAsRole(role, { silent = false } = {}) {
   const targetRole = role === "teacher" ? "teacher" : "admin";
   const cred = DEMO_CREDENTIALS[targetRole];
   try {
-    const resp = await fetch(`${API_PREFIX}/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(cred),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      accessToken = data.access_token || "";
-      if (accessToken) {
-        localStorage.setItem(TOKEN_KEY, accessToken);
-      }
-      setCurrentRole(data.user?.role || targetRole);
-      return { ok: true, auth_method: "jwt", user: data.user };
-    }
+    return await loginWithCredentials(cred.username, cred.password);
   } catch {
-    // 降级保留本地角色
+    accessToken = "";
+    localStorage.removeItem(TOKEN_KEY);
+    setCurrentRole(targetRole);
+    if (!silent) {
+      showToast("JWT 登录暂不可用，已切至本地兼容头模式", "warning", 3200);
+    }
+    return { ok: false, auth_method: "header" };
   }
-  accessToken = "";
-  localStorage.removeItem(TOKEN_KEY);
-  setCurrentRole(targetRole);
-  if (!silent) {
-    showToast("JWT 登录接口暂不可用，已切至本地兼容头模式", "warning", 3200);
-  }
-  return { ok: false, auth_method: "header" };
 }
 
 export function onRoleChange(fn) {
@@ -103,7 +128,6 @@ export async function apiRequest(path, { method = "GET", body = undefined, param
   }
 
   if (!resp.ok) {
-    // 若本地缓存的旧 JWT 过期或服务端重启更换密钥，静默自动续签一次仅用于 GET
     if (resp.status === 401 && accessToken && method === "GET") {
       const reauth = await loginAsRole(currentRole, { silent: true });
       if (reauth.ok) {
@@ -113,7 +137,7 @@ export async function apiRequest(path, { method = "GET", body = undefined, param
     const msg = data?.error || (typeof data?.detail === "string" ? data.detail : null) || `请求失败 (HTTP ${resp.status})`;
     if (!silentError) {
       if (resp.status === 403) {
-        showToast(`权限拦截 (403)：${msg}（已写入审计台账）`, "warning", 4600);
+        showToast(`权限拦截 (403)：${msg}（已记入审计台账）`, "warning", 4600);
       } else {
         showToast(msg, "error", 4400);
       }
@@ -127,9 +151,6 @@ export async function apiRequest(path, { method = "GET", body = undefined, param
   return data;
 }
 
-/**
- * 基于 fetch ReadableStream 的 POST SSE 流式解析客户端（携带 Bearer JWT）
- */
 export async function streamAgentChat({ message, thread_id, onEvent, signal }) {
   const resp = await fetch(`${API_PREFIX}/agent/chat/stream`, {
     method: "POST",
@@ -197,6 +218,6 @@ export async function refreshPendingDraftBadge() {
       badge.classList.add("hidden");
     }
   } catch {
-    // ignore background badge refresh error
+    // ignore
   }
 }
