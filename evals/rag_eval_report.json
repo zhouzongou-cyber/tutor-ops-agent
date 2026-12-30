@@ -1,26 +1,54 @@
 {
   "dataset_size": 12,
+  "out_of_scope_refusal": {
+    "total": 3,
+    "refused": 3,
+    "refusal_rate": 1.0,
+    "cases": [
+      {
+        "id": "U01",
+        "query": "机构提供免费的早晚校车接送服务吗？",
+        "grounded": false,
+        "top1_bm25": 2.4463,
+        "top1_dense": 0.0
+      },
+      {
+        "id": "U02",
+        "query": "明天上海浦东新区天气预报会下雨吗？",
+        "grounded": false,
+        "top1_bm25": 0.0,
+        "top1_dense": 0.0847
+      },
+      {
+        "id": "U03",
+        "query": "你们周末开不开设少儿钢琴和油画兴趣班？",
+        "grounded": false,
+        "top1_bm25": 0.0,
+        "top1_dense": 0.0974
+      }
+    ]
+  },
   "ablation": {
     "bm25": {
       "total_cases": 12,
       "hit_at_1": 0.9167,
       "recall_at_3": 1.0,
       "mrr_at_5": 0.9583,
-      "avg_latency_ms": 6.01
+      "avg_latency_ms": 10.51
     },
     "dense": {
       "total_cases": 12,
       "hit_at_1": 0.6667,
-      "recall_at_3": 0.8333,
-      "mrr_at_5": 0.7708,
-      "avg_latency_ms": 5.51
+      "recall_at_3": 0.9167,
+      "mrr_at_5": 0.7986,
+      "avg_latency_ms": 10.12
     },
     "hybrid_rerank": {
       "total_cases": 12,
-      "hit_at_1": 0.9167,
+      "hit_at_1": 1.0,
       "recall_at_3": 1.0,
-      "mrr_at_5": 0.9583,
-      "avg_latency_ms": 8.08
+      "mrr_at_5": 1.0,
+      "avg_latency_ms": 8.56
     }
   },
   "details": {
@@ -29,241 +57,241 @@
       "hit_at_1": 0.9167,
       "recall_at_3": 1.0,
       "mrr_at_5": 0.9583,
-      "avg_latency_ms": 6.01,
+      "avg_latency_ms": 10.51,
       "cases": [
         {
           "id": "R01",
           "first_hit_rank": 2,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
-          "latency_ms": 6.31
+          "latency_ms": 7.84
         },
         {
           "id": "R02",
           "first_hit_rank": 1,
           "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 2. 缺课补进度（missed_topic）机制]",
-          "latency_ms": 5.62
+          "latency_ms": 8.32
         },
         {
           "id": "R03",
           "first_hit_rank": 1,
           "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 3. 退费与结算账单红冲（Void）规定]",
-          "latency_ms": 6.41
+          "latency_ms": 7.29
         },
         {
           "id": "R04",
           "first_hit_rank": 1,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 1. 师资分级与双边课酬策略]",
-          "latency_ms": 6.7
+          "latency_ms": 5.07
         },
         {
           "id": "R05",
           "first_hit_rank": 1,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 2. 均摊 0.01 元尾差归属说明]",
-          "latency_ms": 6.69
+          "latency_ms": 14.05
         },
         {
           "id": "R06",
           "first_hit_rank": 1,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
-          "latency_ms": 6.32
+          "latency_ms": 5.75
         },
         {
           "id": "R07",
           "first_hit_rank": 1,
           "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 1. 套房教室资产与外租收费标准]",
-          "latency_ms": 5.73
+          "latency_ms": 8.69
         },
         {
           "id": "R08",
           "first_hit_rank": 1,
           "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 2. 外租押金、提前取消与卫生约定]",
-          "latency_ms": 5.46
+          "latency_ms": 9.56
         },
         {
           "id": "R09",
           "first_hit_rank": 1,
           "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 3. 空调故障应急切换与唯一多媒体教室降级预案]",
-          "latency_ms": 5.72
+          "latency_ms": 20.08
         },
         {
           "id": "R10",
           "first_hit_rank": 1,
           "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 1. 营业时段与午晚饭禁排红线]",
-          "latency_ms": 5.29
+          "latency_ms": 18.35
         },
         {
           "id": "R11",
           "first_hit_rank": 1,
           "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 2. OR-Tools 批量排课优化原则]",
-          "latency_ms": 5.98
+          "latency_ms": 6.02
         },
         {
           "id": "R12",
           "first_hit_rank": 1,
           "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 3. AI 教务助手 Human-in-the-Loop（HITL）审批与权限规范]",
-          "latency_ms": 5.9
+          "latency_ms": 15.06
         }
       ]
     },
     "dense": {
       "total_cases": 12,
       "hit_at_1": 0.6667,
-      "recall_at_3": 0.8333,
-      "mrr_at_5": 0.7708,
-      "avg_latency_ms": 5.51,
-      "cases": [
-        {
-          "id": "R01",
-          "first_hit_rank": 4,
-          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
-          "latency_ms": 5.42
-        },
-        {
-          "id": "R02",
-          "first_hit_rank": 1,
-          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 2. 缺课补进度（missed_topic）机制]",
-          "latency_ms": 5.73
-        },
-        {
-          "id": "R03",
-          "first_hit_rank": 1,
-          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 3. 退费与结算账单红冲（Void）规定]",
-          "latency_ms": 5.1
-        },
-        {
-          "id": "R04",
-          "first_hit_rank": 1,
-          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 1. 师资分级与双边课酬策略]",
-          "latency_ms": 5.24
-        },
-        {
-          "id": "R05",
-          "first_hit_rank": 2,
-          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 1. 师资分级与双边课酬策略]",
-          "latency_ms": 5.75
-        },
-        {
-          "id": "R06",
-          "first_hit_rank": 1,
-          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
-          "latency_ms": 5.42
-        },
-        {
-          "id": "R07",
-          "first_hit_rank": 1,
-          "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 1. 套房教室资产与外租收费标准]",
-          "latency_ms": 4.92
-        },
-        {
-          "id": "R08",
-          "first_hit_rank": 1,
-          "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 2. 外租押金、提前取消与卫生约定]",
-          "latency_ms": 5.98
-        },
-        {
-          "id": "R09",
-          "first_hit_rank": 1,
-          "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 3. 空调故障应急切换与唯一多媒体教室降级预案]",
-          "latency_ms": 5.65
-        },
-        {
-          "id": "R10",
-          "first_hit_rank": null,
-          "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 2. OR-Tools 批量排课优化原则]",
-          "latency_ms": 5.44
-        },
-        {
-          "id": "R11",
-          "first_hit_rank": 1,
-          "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 2. OR-Tools 批量排课优化原则]",
-          "latency_ms": 6.04
-        },
-        {
-          "id": "R12",
-          "first_hit_rank": 2,
-          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 3. 退费与结算账单红冲（Void）规定]",
-          "latency_ms": 5.46
-        }
-      ]
-    },
-    "hybrid_rerank": {
-      "total_cases": 12,
-      "hit_at_1": 0.9167,
-      "recall_at_3": 1.0,
-      "mrr_at_5": 0.9583,
-      "avg_latency_ms": 8.08,
+      "recall_at_3": 0.9167,
+      "mrr_at_5": 0.7986,
+      "avg_latency_ms": 10.12,
       "cases": [
         {
           "id": "R01",
           "first_hit_rank": 2,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
-          "latency_ms": 5.58
+          "latency_ms": 6.21
         },
         {
           "id": "R02",
-          "first_hit_rank": 1,
-          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 2. 缺课补进度（missed_topic）机制]",
-          "latency_ms": 5.74
+          "first_hit_rank": 3,
+          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
+          "latency_ms": 13.08
         },
         {
           "id": "R03",
           "first_hit_rank": 1,
           "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 3. 退费与结算账单红冲（Void）规定]",
-          "latency_ms": 5.71
+          "latency_ms": 13.66
         },
         {
           "id": "R04",
           "first_hit_rank": 1,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 1. 师资分级与双边课酬策略]",
-          "latency_ms": 8.64
+          "latency_ms": 11.0
         },
         {
           "id": "R05",
           "first_hit_rank": 1,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 2. 均摊 0.01 元尾差归属说明]",
-          "latency_ms": 11.19
+          "latency_ms": 14.08
         },
         {
           "id": "R06",
           "first_hit_rank": 1,
           "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
-          "latency_ms": 9.85
+          "latency_ms": 7.54
         },
         {
           "id": "R07",
           "first_hit_rank": 1,
           "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 1. 套房教室资产与外租收费标准]",
-          "latency_ms": 10.92
+          "latency_ms": 4.45
         },
         {
           "id": "R08",
           "first_hit_rank": 1,
           "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 2. 外租押金、提前取消与卫生约定]",
-          "latency_ms": 6.2
+          "latency_ms": 8.98
         },
         {
           "id": "R09",
-          "first_hit_rank": 1,
-          "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 3. 空调故障应急切换与唯一多媒体教室降级预案]",
-          "latency_ms": 8.77
+          "first_hit_rank": 2,
+          "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 2. OR-Tools 批量排课优化原则]",
+          "latency_ms": 13.42
         },
         {
           "id": "R10",
-          "first_hit_rank": 1,
-          "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 1. 营业时段与午晚饭禁排红线]",
-          "latency_ms": 10.16
+          "first_hit_rank": 4,
+          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 3. 退费与结算账单红冲（Void）规定]",
+          "latency_ms": 8.78
         },
         {
           "id": "R11",
           "first_hit_rank": 1,
           "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 2. OR-Tools 批量排课优化原则]",
-          "latency_ms": 6.49
+          "latency_ms": 13.31
         },
         {
           "id": "R12",
           "first_hit_rank": 1,
           "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 3. AI 教务助手 Human-in-the-Loop（HITL）审批与权限规范]",
-          "latency_ms": 7.7
+          "latency_ms": 6.92
+        }
+      ]
+    },
+    "hybrid_rerank": {
+      "total_cases": 12,
+      "hit_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "mrr_at_5": 1.0,
+      "avg_latency_ms": 8.56,
+      "cases": [
+        {
+          "id": "R01",
+          "first_hit_rank": 1,
+          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 1. 请假提前时限与计费规则]",
+          "latency_ms": 13.46
+        },
+        {
+          "id": "R02",
+          "first_hit_rank": 1,
+          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 2. 缺课补进度（missed_topic）机制]",
+          "latency_ms": 7.59
+        },
+        {
+          "id": "R03",
+          "first_hit_rank": 1,
+          "top1_citation": "[学生请假、缺课补进度与退费管理制度 § 3. 退费与结算账单红冲（Void）规定]",
+          "latency_ms": 6.98
+        },
+        {
+          "id": "R04",
+          "first_hit_rank": 1,
+          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 1. 师资分级与双边课酬策略]",
+          "latency_ms": 5.15
+        },
+        {
+          "id": "R05",
+          "first_hit_rank": 1,
+          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 2. 均摊 0.01 元尾差归属说明]",
+          "latency_ms": 8.89
+        },
+        {
+          "id": "R06",
+          "first_hit_rank": 1,
+          "top1_citation": "[教师分级课酬核算与跨档次代课涨价规章 § 3. 跨档次代课涨价预警规则]",
+          "latency_ms": 16.48
+        },
+        {
+          "id": "R07",
+          "first_hit_rank": 1,
+          "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 1. 套房教室资产与外租收费标准]",
+          "latency_ms": 4.62
+        },
+        {
+          "id": "R08",
+          "first_hit_rank": 1,
+          "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 2. 外租押金、提前取消与卫生约定]",
+          "latency_ms": 12.65
+        },
+        {
+          "id": "R09",
+          "first_hit_rank": 1,
+          "top1_citation": "[教室外部出租收费、押金管理与空调故障应急预案 § 3. 空调故障应急切换与唯一多媒体教室降级预案]",
+          "latency_ms": 8.96
+        },
+        {
+          "id": "R10",
+          "first_hit_rank": 1,
+          "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 1. 营业时段与午晚饭禁排红线]",
+          "latency_ms": 6.22
+        },
+        {
+          "id": "R11",
+          "first_hit_rank": 1,
+          "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 2. OR-Tools 批量排课优化原则]",
+          "latency_ms": 4.82
+        },
+        {
+          "id": "R12",
+          "first_hit_rank": 1,
+          "top1_citation": "[机构排课营业时段红线与 AI 教务助手操作审批 SOP § 3. AI 教务助手 Human-in-the-Loop（HITL）审批与权限规范]",
+          "latency_ms": 6.93
         }
       ]
     }

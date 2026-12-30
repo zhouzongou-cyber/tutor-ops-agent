@@ -11,13 +11,13 @@ import {
 import { createHitlDraftCardElement } from "./assistant.js";
 
 const STANDARD_SLOTS = [
-  { index: 0, start: "08:00", end: "10:00", sh: 8, eh: 10, label: "上午一", sub: "08:00 - 10:00" },
-  { index: 1, start: "10:00", end: "12:00", sh: 10, eh: 12, label: "上午二", sub: "10:00 - 12:00" },
-  { meal: true, label: "午饭禁排", sub: "12:00-13:00" },
-  { index: 2, start: "13:00", end: "15:00", sh: 13, eh: 15, label: "下午一", sub: "13:00 - 15:00" },
-  { index: 3, start: "15:00", end: "17:00", sh: 15, eh: 17, label: "下午二", sub: "15:00 - 17:00" },
-  { meal: true, label: "晚饭禁排", sub: "17:00-18:00" },
-  { index: 4, start: "18:00", end: "20:00", sh: 18, eh: 20, label: "晚间段", sub: "18:00 - 20:00" },
+  { index: 0, start: "08:00", end: "10:00", sh: 8, eh: 10, label: "上午一", sub: "08:00-10:00" },
+  { index: 1, start: "10:00", end: "12:00", sh: 10, eh: 12, label: "上午二", sub: "10:00-12:00" },
+  { meal: true, label: "午饭", sub: "12-13" },
+  { index: 2, start: "13:00", end: "15:00", sh: 13, eh: 15, label: "下午一", sub: "13:00-15:00" },
+  { index: 3, start: "15:00", end: "17:00", sh: 15, eh: 17, label: "下午二", sub: "15:00-17:00" },
+  { meal: true, label: "晚饭", sub: "17-18" },
+  { index: 4, start: "18:00", end: "20:00", sh: 18, eh: 20, label: "晚间段", sub: "18:00-20:00" },
 ];
 
 let selectedDate = todayStr(0);
@@ -42,19 +42,20 @@ export async function renderScheduleView(container) {
           <button class="btn btn-sm" id="date-next-btn">后一天 ▶</button>
         </div>
 
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <button class="btn" id="open-rental-modal-btn">🏠 登记外部出租</button>
-          <button class="btn btn-primary" id="open-ortools-modal-btn">⚡ OR-Tools 智能批量排课</button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="btn" id="export-csv-btn">导出当日 CSV</button>
+          <button class="btn" id="open-rental-modal-btn">登记外部出租</button>
+          <button class="btn btn-primary" id="open-ortools-modal-btn">OR-Tools 批量排课</button>
         </div>
       </div>
 
       <div class="board-legend" style="margin-bottom:12px;">
-        <span><i class="legend-dot" style="background:#2563eb;"></i>已排课次（点击查看/插班/点名/调课/取消）</span>
-        <span><i class="legend-dot" style="background:#059669;"></i>已完成考勤计费</span>
-        <span><i class="legend-dot" style="background:#d97706;"></i>外部按段出租</span>
-        <span><i class="legend-dot" style="background:#dc2626;"></i>空调故障停排</span>
-        <span><i class="legend-dot" style="background:#cbd5e1;"></i>午/晚饭禁排红线窗口</span>
-        <span style="margin-left:auto;color:var(--primary);font-weight:600;">💡 提示：点击任意空白槽位可一键快速排课</span>
+        <span><i class="legend-dot" style="background:#1e4d6b;"></i>已排课次（点击查看 / 插班 / 点名 / 调课）</span>
+        <span><i class="legend-dot" style="background:#166534;"></i>已完成考勤计费</span>
+        <span><i class="legend-dot" style="background:#9a5b13;"></i>外部按段出租</span>
+        <span><i class="legend-dot" style="background:#b43425;"></i>空调故障停排</span>
+        <span><i class="legend-dot" style="background:#cfc9bc;"></i>午/晚饭禁排红线</span>
+        <span style="margin-left:auto;color:var(--primary);font-weight:600;">点击任意空白槽位可快速排课</span>
       </div>
 
       <div class="schedule-matrix-wrap" id="matrix-holder">
@@ -953,6 +954,11 @@ export async function renderScheduleView(container) {
     reloadBoard();
   });
 
+  container.querySelector("#export-csv-btn")?.addEventListener("click", () => {
+    const url = `/api/v1/sessions/export.csv?start_date=${encodeURIComponent(selectedDate)}&end_date=${encodeURIComponent(selectedDate)}`;
+    window.open(url, "_blank");
+    showToast(`正在导出 ${selectedDate} 排课与课酬 CSV 台账（兼容 Excel）`, "success");
+  });
   container.querySelector("#open-rental-modal-btn")?.addEventListener("click", openExternalRentalModal);
   container.querySelector("#open-ortools-modal-btn")?.addEventListener("click", openOrToolsBatchModal);
 

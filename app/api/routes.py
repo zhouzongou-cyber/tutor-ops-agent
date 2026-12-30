@@ -1,6 +1,9 @@
+import asyncio
+import csv
 from datetime import date, datetime, time, timedelta
+import io
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import and_, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -14,7 +17,13 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.rate_limit import enforce_agent_rate_limit
-from app.core.security import ActorContext, get_current_actor, require_admin
+from app.core.security import (
+    ActorContext,
+    authenticate_user,
+    create_access_token,
+    get_current_actor,
+    require_admin,
+)
 from app.models.domain import (
     AgentActionDraft,
     ClassSession,
@@ -38,6 +47,7 @@ from app.schemas.dto import (
     DropInCreate,
     KnowledgeDocUpsert,
     KnowledgeSearchRequest,
+    LoginRequest,
     ReservationCreate,
     ScheduleOptimizeRequest,
     SessionCancelRequest,
@@ -129,6 +139,118 @@ def _serialize_session(s: ClassSession) -> dict:
             for r in s.records
         ],
     }
+
+
+# ==================== 0. V4 JWT 身份认证与会话端点 ====================
+@router.post("/auth/login")
+def login_for_jwt(payload: LoginRequest, db: Session = Depends(get_db)):
+    actor = authenticate_user(payload.username, payload.password)
+    token, expires_in = create_access_token(
+        username=actor.username,
+        role=actor.role,
+        name=actor.name,
+        tenant_id=actor.tenant_id,
+    )
+    record_audit_log(
+        db,
+        actor_role=actor.role,
+        actor_name=actor.name,
+        action="auth.login",
+        resource_type="session",
+        resource_id=actor.username,
+        summary=f"账号 {actor.username} ({actor.role}) 通过 JWT 签发登录成功",
+        auto_commit=True,
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": expires_in,
+        "user": {
+            "username": actor.username,
+            "role": actor.role,
+            "name": actor.name,
+            "tenant_id": actor.tenant_id,
+        },
+    }
+
+
+@router.get("/auth/me")
+def get_auth_profile(actor: ActorContext = Depends(get_current_actor)):
+    return {
+        "username": actor.username,
+        "role": actor.role,
+        "name": actor.name,
+        "tenant_id": actor.tenant_id,
+        "auth_method": actor.auth_method,
+    }
+
+
+@router.get("/sessions/export.csv")
+def export_sessions_csv(
+    start_date: date = Query(default_factory=date.today),
+    end_date: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """导出指定日期区间的排课与结算台账 CSV（带 UTF-8 BOM，Windows Excel 直接双击不乱码）"""
+    tz = settings.tz
+    end_d = end_date or start_date
+    day_start = datetime.combine(start_date, time(0, 0), tzinfo=tz)
+    day_end = datetime.combine(end_d + timedelta(days=1), time(0, 0), tzinfo=tz)
+
+    sessions = list(
+        db.scalars(
+            select(ClassSession)
+            .where(ClassSession.start_time >= day_start, ClassSession.start_time < day_end)
+            .order_by(ClassSession.start_time.asc())
+        ).all()
+    )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "课次ID",
+            "日期",
+            "时段",
+            "科目",
+            "班型",
+            "任课老师",
+            "教室",
+            "状态",
+            "学生名单",
+            "讲授知识点",
+            "老师课酬快照(元)",
+            "机构承担尾差(元)",
+        ]
+    )
+    for s in sessions:
+        st_local = s.start_time.astimezone(tz)
+        en_local = s.end_time.astimezone(tz)
+        student_names = "、".join(r.student.name for r in s.records if r.student)
+        writer.writerow(
+            [
+                s.id,
+                st_local.strftime("%Y-%m-%d"),
+                f"{st_local.strftime('%H:%M')}-{en_local.strftime('%H:%M')}",
+                s.subject,
+                s.class_mode,
+                s.teacher.name if s.teacher else "",
+                s.classroom.code if s.classroom else "",
+                s.status,
+                student_names,
+                s.topic_taught or "",
+                str(s.teacher_payout_snapshot),
+                str(s.rounding_variance),
+            ]
+        )
+
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    filename = f"tutorops_schedule_{start_date}_{end_d}.csv"
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ==================== 1. 教室资产 CRUD 与可用性 ====================
@@ -1011,23 +1133,27 @@ async def confirm_draft(
 ):
     from app.agent.graph import aresume_tutor_agent_approval
 
-    draft = db.get(AgentActionDraft, draft_id)
-    if not draft:
-        raise ResourceNotFoundError(f"草案 ID={draft_id} 不存在")
-    linked_thread_id = draft.thread_id
+    def _commit_sync():
+        draft = db.get(AgentActionDraft, draft_id)
+        if not draft:
+            raise ResourceNotFoundError(f"草案 ID={draft_id} 不存在")
+        tid = draft.thread_id
+        action_type = draft.action_type
+        commit_res = commit_action_draft(db, draft_id, selected_option_index=payload.selected_option_index)
+        record_audit_log(
+            db,
+            actor_role=actor.role,
+            actor_name=actor.name,
+            action="draft.confirm",
+            resource_type="agent_action_draft",
+            resource_id=draft_id,
+            summary=f"审批通过并执行草案 {draft_id[:8]} ({action_type})",
+            detail={"selected_option_index": payload.selected_option_index, "auth_method": actor.auth_method},
+            auto_commit=True,
+        )
+        return tid, commit_res
 
-    res = commit_action_draft(db, draft_id, selected_option_index=payload.selected_option_index)
-    record_audit_log(
-        db,
-        actor_role=actor.role,
-        actor_name=actor.name,
-        action="draft.confirm",
-        resource_type="agent_action_draft",
-        resource_id=draft_id,
-        summary=f"审批通过并执行草案 {draft_id[:8]} ({draft.action_type})",
-        detail={"selected_option_index": payload.selected_option_index},
-        auto_commit=True,
-    )
+    linked_thread_id, res = await asyncio.to_thread(_commit_sync)
     if linked_thread_id:
         await aresume_tutor_agent_approval(
             db,
@@ -1049,24 +1175,28 @@ async def reject_draft(
 ):
     from app.agent.graph import aresume_tutor_agent_approval
 
-    draft = db.get(AgentActionDraft, draft_id)
-    if not draft:
-        raise ResourceNotFoundError(f"草案 ID={draft_id} 不存在")
-    if draft.status != "pending":
-        raise ValidationError(f"草案当前状态为 {draft.status}，无法驳回")
-    linked_thread_id = draft.thread_id
-    draft.status = "rejected"
-    record_audit_log(
-        db,
-        actor_role=actor.role,
-        actor_name=actor.name,
-        action="draft.reject",
-        resource_type="agent_action_draft",
-        resource_id=draft_id,
-        summary=f"驳回写操作草案 {draft_id[:8]} ({draft.action_type})",
-    )
-    db.commit()
+    def _reject_sync():
+        draft = db.get(AgentActionDraft, draft_id)
+        if not draft:
+            raise ResourceNotFoundError(f"草案 ID={draft_id} 不存在")
+        if draft.status != "pending":
+            raise ValidationError(f"草案当前状态为 {draft.status}，无法驳回")
+        tid = draft.thread_id
+        draft.status = "rejected"
+        record_audit_log(
+            db,
+            actor_role=actor.role,
+            actor_name=actor.name,
+            action="draft.reject",
+            resource_type="agent_action_draft",
+            resource_id=draft_id,
+            summary=f"驳回写操作草案 {draft_id[:8]} ({draft.action_type})",
+            detail={"auth_method": actor.auth_method},
+        )
+        db.commit()
+        return tid, draft.id
 
+    linked_thread_id, d_id = await asyncio.to_thread(_reject_sync)
     if linked_thread_id:
         await aresume_tutor_agent_approval(
             db,
@@ -1075,24 +1205,30 @@ async def reject_draft(
             draft_id=draft_id,
             already_committed=True,
         )
-    return {"draft_id": draft.id, "status": "rejected"}
+    return {"draft_id": d_id, "status": "rejected"}
 
 
 @router.post("/agent/chat", dependencies=[Depends(enforce_agent_rate_limit)])
 async def agent_chat(
     payload: ChatRequest,
-    _actor: ActorContext = Depends(get_current_actor),
+    actor: ActorContext = Depends(get_current_actor),
     db: Session = Depends(get_db),
 ):
     from app.agent.graph import arun_tutor_agent
 
-    return await arun_tutor_agent(db, user_message=payload.message, thread_id=payload.thread_id)
+    return await arun_tutor_agent(
+        db,
+        user_message=payload.message,
+        thread_id=payload.thread_id,
+        actor_role=actor.role,
+    )
 
 
 @router.post("/agent/chat/stream", dependencies=[Depends(enforce_agent_rate_limit)])
 async def agent_chat_stream(
+    request: Request,
     payload: ChatRequest,
-    _actor: ActorContext = Depends(get_current_actor),
+    actor: ActorContext = Depends(get_current_actor),
 ):
     from app.agent.graph import stream_tutor_agent_sse
 
@@ -1100,7 +1236,11 @@ async def agent_chat_stream(
         db = SessionLocal()
         try:
             async for chunk in stream_tutor_agent_sse(
-                db, user_message=payload.message, thread_id=payload.thread_id
+                db,
+                user_message=payload.message,
+                thread_id=payload.thread_id,
+                actor_role=actor.role,
+                is_disconnected=request.is_disconnected,
             ):
                 yield chunk
         finally:
@@ -1253,8 +1393,9 @@ async def get_mcp_capabilities():
     resources = await list_mcp_resources_metadata()
     return {
         "server_name": "tutor-ops-agent",
-        "protocol": "Model Context Protocol (MCP 2.x)",
-        "transport": ["stdio", "in_process_bridge"],
+        "protocol": "Model Context Protocol (MCP 2.x · Streamable HTTP + stdio)",
+        "transport": ["streamable_http (/mcp)", "stdio", "in_process_bridge"],
+        "http_endpoint": "/mcp",
         "tool_count": len(tools),
         "resource_count": len(resources),
         "tools": tools,
@@ -1270,20 +1411,24 @@ async def get_system_architecture_status(db: Session = Depends(get_db)):
     from app.mcp.client_bridge import list_mcp_resources_metadata, list_mcp_tools_metadata
     from app.services.rag_service import list_knowledge_documents
 
-    docs = list_knowledge_documents(db)
+    docs = await asyncio.to_thread(list_knowledge_documents, db)
     mcp_tools = await list_mcp_tools_metadata()
     mcp_resources = await list_mcp_resources_metadata()
     return {
-        "version": "V3",
+        "version": "V4",
+        "auth_mode": "strict_jwt" if settings.auth_strict_jwt else "jwt_with_demo_compat",
         "checkpointer_backend": settings.checkpointer_backend,
         "coordinator": coordinator.get_backend_status(),
         "rag": {
             "total_docs": len(docs),
             "total_chunks": sum(d["chunk_count"] for d in docs),
-            "pipeline": "Markdown Structure-Aware Chunking -> Dense + BM25 Hybrid -> RRF (k=60) -> Cross-Signal Rerank -> Citation",
+            "embedding_backend": settings.embedding_model or "local_semantic_256d",
+            "reranker_backend": settings.reranker_model or "local_cross_signal_rerank",
+            "pipeline": "Markdown Structure-Aware Chunking -> Dense + BM25F Hybrid -> RRF (k=60) -> Rerank -> Confidence Refusal Gate -> Citation",
         },
         "mcp": {
             "server_name": "tutor-ops-agent",
+            "http_endpoint": "/mcp",
             "tool_count": len(mcp_tools),
             "resource_count": len(mcp_resources),
         },

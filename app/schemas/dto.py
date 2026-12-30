@@ -182,3 +182,8 @@ class KnowledgeSearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=300)
     top_k: int = Field(default=4, ge=1, le=10)
     mode: Literal["hybrid_rerank", "dense", "bm25"] = "hybrid_rerank"
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)

@@ -7,21 +7,25 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from app.api.routes import router
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.exceptions import TutorOpsError
+from app.mcp.http_transport import mcp_http_router
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
 app = FastAPI(
     title="TutorOps Agent API",
-    version="0.3.0",
-    description="中小型教培机构智能排课、混合检索 RAG、MCP 工具生态与多智能体协同 AI Agent 系统",
+    version="0.4.0",
+    description="中小型教培机构智能排课、混合检索 RAG、MCP Streamable HTTP 与可控 AI Agent 工作台",
 )
 
+_raw_origins = [o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()]
+_allow_all_origins = _raw_origins == ["*"] or not _raw_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=["*"] if _allow_all_origins else _raw_origins,
+    allow_credentials=not _allow_all_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -57,22 +61,29 @@ def health():
             db.execute(text("SELECT 1"))
         return {
             "status": "ok",
+            "version": "0.4.0",
             "database": "online",
             "checkpointer": settings.checkpointer_backend,
             "coordinator_mode": coord_status["mode"],
             "redis": "online" if coord_status["redis_connected"] else "fallback_memory",
+            "auth_mode": "strict_jwt" if settings.auth_strict_jwt else "jwt_with_demo_compat",
+            "mcp_http": "/mcp",
         }
     except Exception:
         return {
             "status": "ok",
+            "version": "0.4.0",
             "database": "offline",
             "checkpointer": settings.checkpointer_backend,
             "coordinator_mode": coord_status["mode"],
             "redis": "online" if coord_status["redis_connected"] else "fallback_memory",
+            "auth_mode": "strict_jwt" if settings.auth_strict_jwt else "jwt_with_demo_compat",
+            "mcp_http": "/mcp",
         }
 
 
 app.include_router(router)
+app.include_router(mcp_http_router)
 
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")

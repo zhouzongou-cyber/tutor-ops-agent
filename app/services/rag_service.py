@@ -26,8 +26,8 @@ LOCAL_EMBED_DIM = 256
 
 # 教培垂域高频术语词典与同义词簇（用于 BM25 精准切词与本地语义稠密向量对齐）
 DOMAIN_LEXICON = [
-    "请假", "旷课", "补进度", "补课", "退费", "退款", "红冲", "作废", "void",
-    "结算", "账单", "后付费", "免计费", "出勤", "迟到", "早退", "考勤",
+    "学生", "老师", "请假", "提前", "报备", "时限", "小时", "旷课", "补进度", "补课", "退费", "退款", "红冲", "作废", "void",
+    "结算", "账单", "后付费", "免计费", "计费", "扣费", "出勤", "迟到", "早退", "考勤",
     "兼职", "大学生", "专业老师", "固定课酬", "阶梯课酬", "均摊", "尾差", "0.01",
     "代课", "涨价", "预警", "价格变动", "家长同意", "课时费",
     "外租", "出租", "租金", "押金", "取消", "占坑费", "爽约", "24小时", "30%",
@@ -40,9 +40,10 @@ DOMAIN_LEXICON = [
 
 SYNONYM_GROUPS: list[tuple[str, ...]] = [
     ("请假", "缺课", "缺勤", "没来", "旷课"),
+    ("提前", "时限", "报备", "4 小时", "4小时"),
     ("补进度", "补课", "补讲", "missed_topic", "知识点"),
     ("退费", "退款", "退钱", "红冲", "void", "作废", "改账"),
-    ("课酬", "工资", "薪水", "课时费", "收费", "学费", "均摊", "尾差"),
+    ("课酬", "工资", "薪水", "课时费", "收费", "学费", "计费", "免计费", "扣费", "均摊", "尾差"),
     ("兼职", "大学生", "part_time", "阶梯"),
     ("专业老师", "在职", "pro", "固定课酬"),
     ("代课", "顶班", "替课", "换老师", "涨价", "价格变动", "预警"),
@@ -57,7 +58,8 @@ _STOPWORDS = {
     "的", "了", "吗", "呢", "吧", "啊", "哦", "呀", "么", "是", "在", "和", "与", "或",
     "把", "被", "给", "对", "于", "及", "以", "按", "将", "若", "则", "但", "而", "如",
     "什么", "怎么", "如何", "多少", "请问", "一下", "可以", "能否", "需要", "应该",
-    "规则", "规定", "制度", "要求", "请问", "我们", "机构", "系统",
+    "规则", "规定", "制度", "要求", "我们", "机构", "系统",
+    "临时", "有事", "因病", "如果", "时候", "不会", "会不会", "会不",
 }
 
 
@@ -379,6 +381,45 @@ def _bm25_scores(query_tokens: list[str], corpus_tokens: list[list[str]], k1: fl
     return scores
 
 
+def _remote_cross_encoder_rerank(query: str, items: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """
+    可选外部真 Cross-Encoder 重排（兼容 SiliconFlow / Jina / Cohere `/rerank` 接口，如 BAAI/bge-reranker-v2-m3）：
+    配置 RERANKER_API_KEY + RERANKER_MODEL 时自动启用；未配置或网络异常时平滑降级至本地多信号精排。
+    """
+    if not (settings.reranker_api_key and settings.reranker_model and items):
+        return None
+    base = (settings.reranker_base_url or "https://api.siliconflow.cn/v1").rstrip("/")
+    try:
+        resp = requests.post(
+            f"{base}/rerank",
+            headers={
+                "Authorization": f"Bearer {settings.reranker_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.reranker_model,
+                "query": query,
+                "documents": [f"{it['section_title']}\n{it['content']}" for it in items],
+                "top_n": len(items),
+            },
+            timeout=15,
+        )
+        if not resp.ok:
+            return None
+        results = resp.json().get("results") or []
+        reranked = []
+        for entry in results:
+            idx = int(entry["index"])
+            rel = float(entry.get("relevance_score", 0.0))
+            if 0 <= idx < len(items):
+                cloned = dict(items[idx])
+                cloned["scores"] = {**cloned["scores"], "final": round(rel, 4), "rerank": round(rel, 4)}
+                reranked.append(cloned)
+        return reranked if reranked else None
+    except Exception:
+        return None
+
+
 def search_knowledge_base(
     db: Session,
     query: str,
@@ -412,8 +453,8 @@ def search_knowledge_base(
     dense_scores: list[float] = []
 
     for ch, doc in rows:
-        # 以「章节标题(加权) + 切片正文」构建 BM25 语料，避免 H1 总标题污染同文档下无关章节
-        sec_text = f"{ch.section_title} {ch.content}"
+        # BM25F 字段加权：章节标题权重 2x + 切片正文 1x，避免 H1 总标题污染同文档下无关章节
+        sec_text = f"{ch.section_title} {ch.section_title} {ch.content}"
         corpus_tokens.append(tokenize_zh_en(sec_text))
 
         emb = ch.embedding_json or []
@@ -446,15 +487,16 @@ def search_knowledge_base(
         # Cross-Signal Rerank：章节标题命中加权 + 查询词集合重叠度 + 领域精确词覆盖 + 归一化双路分融合
         sec_only_lower = ch.section_title.lower()
         body_lower = ch.content.lower()
+        full_lower = f"{sec_only_lower} {body_lower}"
         sec_toks = set(tokenize_zh_en(ch.section_title))
-        sec_overlap_bonus = 0.28 * (len(q_tok_set & sec_toks) / max(1, min(len(q_tok_set), 6)))
+        sec_overlap_bonus = 0.34 * (len(q_tok_set & sec_toks) / max(1, min(len(q_tok_set), 6)))
 
         title_hit_bonus = 0.0
         body_term_bonus = 0.0
         if q_domain_terms:
             title_hits = sum(1 for t in q_domain_terms if t in sec_only_lower)
-            body_hits = sum(1 for t in q_domain_terms if t in body_lower)
-            title_hit_bonus = 0.22 * (title_hits / len(q_domain_terms))
+            body_hits = sum(1 for t in q_domain_terms if t in full_lower)
+            title_hit_bonus = 0.32 * (title_hits / len(q_domain_terms))
             body_term_bonus = 0.22 * (body_hits / len(q_domain_terms))
 
         norm_dense = d_score / max(1e-6, max_dense)
@@ -495,11 +537,35 @@ def search_knowledge_base(
         )
 
     scored_items.sort(key=lambda x: x["scores"]["final"], reverse=True)
+    reranker_backend = "local_cross_signal_rerank"
+    if mode == "hybrid_rerank":
+        remote_hits = _remote_cross_encoder_rerank(query, scored_items[: max(8, top_k * 2)])
+        if remote_hits is not None:
+            scored_items = remote_hits
+            reranker_backend = f"remote_cross_encoder:{settings.reranker_model}"
+
     top_hits = scored_items[: max(1, min(top_k, 10))]
+    top1 = top_hits[0] if top_hits else None
+    # 置信度门控（Out-of-Scope Refusal Gate）：要求双路互相印证（防止单词偶发 BM25 误命中且语义为 0）
+    grounded = bool(
+        top1
+        and (
+            (top1["scores"]["bm25"] >= 2.0 and top1["scores"]["dense"] >= 0.12)
+            or top1["scores"]["dense"] >= 0.35
+        )
+    )
+    refusal_hint = (
+        None
+        if grounded
+        else "制度知识库中未检索到高置信度匹配条款，请如实告知用户当前规章未覆盖该问题，严禁凭空编造规定。"
+    )
     return {
         "query": query,
         "mode": mode,
+        "grounded": grounded,
+        "refusal_hint": refusal_hint,
         "total_chunks_scanned": len(rows),
         "embedding_backend": "remote_api" if (settings.embedding_api_key and settings.embedding_model) else f"local_semantic_{LOCAL_EMBED_DIM}d",
+        "reranker_backend": reranker_backend,
         "hits": top_hits,
     }

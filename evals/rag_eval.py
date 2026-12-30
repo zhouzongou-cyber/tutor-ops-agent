@@ -86,6 +86,13 @@ RAG_EVAL_CASES = [
     },
 ]
 
+# 超纲/无答案拒答测试集（检验 RAG 置信度门控防幻觉能力）
+OUT_OF_SCOPE_CASES = [
+    {"id": "U01", "query": "机构提供免费的早晚校车接送服务吗？"},
+    {"id": "U02", "query": "明天上海浦东新区天气预报会下雨吗？"},
+    {"id": "U03", "query": "你们周末开不开设少儿钢琴和油画兴趣班？"},
+]
+
 
 def _is_hit(hit: dict, expected_doc: str, expected_keywords: list[str]) -> bool:
     if hit["doc_key"] != expected_doc:
@@ -98,7 +105,7 @@ def _is_hit(hit: dict, expected_doc: str, expected_keywords: list[str]) -> bool:
 def run_rag_eval(report_out: Path | None = None) -> dict:
     db = SessionLocal()
     try:
-        sync_default_policy_documents(db)
+        sync_default_policy_documents(db, force=True)
         modes = ["bm25", "dense", "hybrid_rerank"]
         summary_by_mode: dict[str, dict] = {}
 
@@ -148,8 +155,32 @@ def run_rag_eval(report_out: Path | None = None) -> dict:
                 "cases": details,
             }
 
+        # 评测超纲/无答案拒答率（Out-of-Scope Refusal Gate）
+        oos_refused = 0
+        oos_details = []
+        for ucase in OUT_OF_SCOPE_CASES:
+            ures = search_knowledge_base(db, ucase["query"], top_k=3, mode="hybrid_rerank")
+            refused = not bool(ures.get("grounded", True))
+            if refused:
+                oos_refused += 1
+            oos_details.append(
+                {
+                    "id": ucase["id"],
+                    "query": ucase["query"],
+                    "grounded": ures.get("grounded"),
+                    "top1_bm25": ures["hits"][0]["scores"]["bm25"] if ures["hits"] else 0.0,
+                    "top1_dense": ures["hits"][0]["scores"]["dense"] if ures["hits"] else 0.0,
+                }
+            )
+
         report = {
             "dataset_size": len(RAG_EVAL_CASES),
+            "out_of_scope_refusal": {
+                "total": len(OUT_OF_SCOPE_CASES),
+                "refused": oos_refused,
+                "refusal_rate": round(oos_refused / max(1, len(OUT_OF_SCOPE_CASES)), 4),
+                "cases": oos_details,
+            },
             "ablation": {
                 m: {k: v for k, v in data.items() if k != "cases"}
                 for m, data in summary_by_mode.items()
@@ -157,13 +188,17 @@ def run_rag_eval(report_out: Path | None = None) -> dict:
             "details": summary_by_mode,
         }
 
-        print("=== TutorOps V3 RAG 混合检索消融评测 (12 题) ===")
+        print("=== TutorOps V4 RAG 混合检索消融评测 (12 道域内 + 3 道超纲拒答) ===")
         for mode in modes:
             m = report["ablation"][mode]
             print(
                 f"  [{mode:14s}] Hit@1={m['hit_at_1']:.1%} | Recall@3={m['recall_at_3']:.1%} | "
                 f"MRR@5={m['mrr_at_5']:.3f} | AvgLatency={m['avg_latency_ms']:.2f}ms"
             )
+        print(
+            f"  [oos_refusal   ] RefusalRate={report['out_of_scope_refusal']['refusal_rate']:.1%} "
+            f"({oos_refused}/{len(OUT_OF_SCOPE_CASES)})"
+        )
 
         out = report_out or (Path(__file__).parent / "rag_eval_report.json")
         out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

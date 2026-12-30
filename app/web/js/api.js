@@ -2,12 +2,23 @@ import { showToast } from "./utils.js";
 
 const API_PREFIX = "/api/v1";
 const ROLE_KEY = "tutor_ops_active_role";
+const TOKEN_KEY = "tutor_ops_jwt_token";
+
+const DEMO_CREDENTIALS = {
+  admin: { username: "admin", password: "admin123" },
+  teacher: { username: "teacher", password: "teacher123" },
+};
 
 let currentRole = localStorage.getItem(ROLE_KEY) === "teacher" ? "teacher" : "admin";
+let accessToken = localStorage.getItem(TOKEN_KEY) || "";
 const roleListeners = new Set();
 
 export function getCurrentRole() {
   return currentRole;
+}
+
+export function getAuthToken() {
+  return accessToken;
 }
 
 export function setCurrentRole(role) {
@@ -16,13 +27,55 @@ export function setCurrentRole(role) {
   roleListeners.forEach((fn) => fn(currentRole));
 }
 
+export async function loginAsRole(role, { silent = false } = {}) {
+  const targetRole = role === "teacher" ? "teacher" : "admin";
+  const cred = DEMO_CREDENTIALS[targetRole];
+  try {
+    const resp = await fetch(`${API_PREFIX}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cred),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      accessToken = data.access_token || "";
+      if (accessToken) {
+        localStorage.setItem(TOKEN_KEY, accessToken);
+      }
+      setCurrentRole(data.user?.role || targetRole);
+      return { ok: true, auth_method: "jwt", user: data.user };
+    }
+  } catch {
+    // 降级保留本地角色
+  }
+  accessToken = "";
+  localStorage.removeItem(TOKEN_KEY);
+  setCurrentRole(targetRole);
+  if (!silent) {
+    showToast("JWT 登录接口暂不可用，已切至本地兼容头模式", "warning", 3200);
+  }
+  return { ok: false, auth_method: "header" };
+}
+
 export function onRoleChange(fn) {
   roleListeners.add(fn);
   return () => roleListeners.delete(fn);
 }
 
+function buildAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (accessToken) {
+    headers["Authorization"] = `Bearer ${accessToken}`;
+  } else {
+    headers["X-User-Role"] = currentRole;
+  }
+  return headers;
+}
+
 export async function apiRequest(path, { method = "GET", body = undefined, params = undefined, silentError = false } = {}) {
-  let url = path.startsWith("http") || path.startsWith("/health") ? path : `${API_PREFIX}${path}`;
+  let url = path.startsWith("http") || path.startsWith("/health") || path === "/mcp"
+    ? path
+    : `${API_PREFIX}${path}`;
   if (params) {
     const usp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -32,12 +85,7 @@ export async function apiRequest(path, { method = "GET", body = undefined, param
     if (qs) url += (url.includes("?") ? "&" : "?") + qs;
   }
 
-  const headers = {
-    "X-User-Role": currentRole,
-  };
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-  }
+  const headers = buildAuthHeaders(body !== undefined ? { "Content-Type": "application/json" } : {});
 
   const resp = await fetch(url, {
     method,
@@ -55,10 +103,17 @@ export async function apiRequest(path, { method = "GET", body = undefined, param
   }
 
   if (!resp.ok) {
+    // 若本地缓存的旧 JWT 过期或服务端重启更换密钥，静默自动续签一次仅用于 GET
+    if (resp.status === 401 && accessToken && method === "GET") {
+      const reauth = await loginAsRole(currentRole, { silent: true });
+      if (reauth.ok) {
+        return apiRequest(path, { method, body, params, silentError });
+      }
+    }
     const msg = data?.error || (typeof data?.detail === "string" ? data.detail : null) || `请求失败 (HTTP ${resp.status})`;
     if (!silentError) {
       if (resp.status === 403) {
-        showToast(`RBAC 权限拦截 (403)：${msg}（已记入审计日志）`, "warning", 4600);
+        showToast(`权限拦截 (403)：${msg}（已写入审计台账）`, "warning", 4600);
       } else {
         showToast(msg, "error", 4400);
       }
@@ -73,15 +128,12 @@ export async function apiRequest(path, { method = "GET", body = undefined, param
 }
 
 /**
- * 基于 fetch ReadableStream 的 POST SSE 流式解析客户端
+ * 基于 fetch ReadableStream 的 POST SSE 流式解析客户端（携带 Bearer JWT）
  */
 export async function streamAgentChat({ message, thread_id, onEvent, signal }) {
   const resp = await fetch(`${API_PREFIX}/agent/chat/stream`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-User-Role": currentRole,
-    },
+    headers: buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ message, thread_id }),
     signal,
   });

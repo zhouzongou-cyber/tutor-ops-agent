@@ -311,18 +311,19 @@ export function renderAssistantView(container) {
   function renderEmptyHero() {
     messagesEl.innerHTML = `
       <div class="chat-hero">
-        <h2>TutorOps 智能教务调度员</h2>
-        <p>基于 DeepSeek + LangGraph 构建：确定性工具查询 · PostgreSQL GiST 防撞 · 写操作强制 Human-in-the-Loop 审批</p>
-      </div>
-      <div class="scenario-grid">
-        ${SCENARIOS.map(
-          (s, i) => `
-          <button class="scenario-card" data-idx="${i}">
-            <div class="scenario-tag">${escapeHtml(s.tag)}</div>
-            <div class="scenario-prompt">${escapeHtml(s.prompt)}</div>
-          </button>
-        `
-        ).join("")}
+        <div class="chat-hero-eyebrow">TUTOROPS V4 · OPERATIONS COPILOT</div>
+        <h2>教务智能调度与制度问答工作台</h2>
+        <p>所有查房、排课、代课涨价核算均经由确定性工具与 PostgreSQL GiST 防撞约束执行；任意写库指令强制挂起等待管理员审批落库。</p>
+        <div class="scenario-grid">
+          ${SCENARIOS.map(
+            (s, i) => `
+            <button class="scenario-card" data-idx="${i}">
+              <div class="scenario-tag">${escapeHtml(s.tag)}</div>
+              <div class="scenario-prompt">${escapeHtml(s.prompt)}</div>
+            </button>
+          `
+          ).join("")}
+        </div>
       </div>
     `;
     messagesEl.querySelectorAll(".scenario-card").forEach((btn) => {
@@ -355,7 +356,7 @@ export function renderAssistantView(container) {
         ? `
         <div class="tool-trace-box">
           <div class="tool-trace-summary">
-            <span class="trace-title">🔧 Tool 调用追踪 (${toolCalls.length} 个确定性工具调用)</span>
+            <span class="trace-title">工具调用追踪 (${toolCalls.length} 次确定性执行)</span>
             <span class="trace-arrow">展开 ▾</span>
           </div>
           <div class="tool-trace-list hidden">
@@ -565,10 +566,18 @@ export function renderAssistantView(container) {
           if (event === "route") {
             if (routePill) {
               routePill.classList.remove("hidden");
-              routePill.innerHTML = `
-                <span class="badge badge-purple">🤖 Supervisor 路由：${escapeHtml(payload.agent_label || payload.agent_role)}</span>
-                <span class="badge badge-slate">挂载 ${escapeHtml(payload.tool_count)}/${escapeHtml(payload.total_tool_count)} 工具（Schema -${escapeHtml(payload.schema_reduction_pct)}%）</span>
-              `;
+              if (payload.agent_role === "security_guardrail") {
+                routePill.innerHTML = `
+                  <span class="badge badge-red">${escapeHtml(payload.agent_label || "输入安全护栏")}</span>
+                  <span class="badge badge-slate">${escapeHtml(payload.reason || "已拦截并写入审计日志")}</span>
+                `;
+              } else {
+                routePill.innerHTML = `
+                  <span class="badge badge-purple">路由：${escapeHtml(payload.agent_label || payload.agent_role)}</span>
+                  <span class="badge badge-slate">挂载 ${escapeHtml(payload.tool_count)}/${escapeHtml(payload.total_tool_count)} 工具（Schema -${escapeHtml(payload.schema_reduction_pct)}%）</span>
+                  ${payload.trace_id ? `<span class="badge badge-slate"><code>${escapeHtml(payload.trace_id)}</code></span>` : ""}
+                `;
+              }
             }
           } else if (event === "status") {
             thinkingEl.classList.remove("hidden");
@@ -576,7 +585,7 @@ export function renderAssistantView(container) {
           } else if (event === "tool_start") {
             toolCount += 1;
             traceBox.classList.remove("hidden");
-            traceTitle.textContent = `🔧 Tool 调用追踪 (${toolCount} 个确定性工具调用)`;
+            traceTitle.textContent = `工具调用追踪 (${toolCount} 次确定性执行)`;
             thinkingTxt.textContent = `正在执行后端工具 ${payload.tool}...`;
 
             const stepEl = document.createElement("div");
@@ -605,6 +614,9 @@ export function renderAssistantView(container) {
               if (res.draft_id) {
                 badge.className = "badge badge-purple tool-state-badge";
                 badge.textContent = "已生成审批草案";
+              } else if (res.loop_breaker) {
+                badge.className = "badge badge-amber tool-state-badge";
+                badge.textContent = "防循环熔断(复用缓存)";
               } else if (res.ok === false) {
                 badge.className = "badge badge-amber tool-state-badge";
                 badge.textContent = res.conflict ? "冲突拦截" : "需澄清/校验未过";

@@ -278,18 +278,22 @@ class AuditLog(Base):
 
 
 class LLMCallLog(Base):
-    """Agent LLM 调用可观测性日志表（耗时、Prompt/Completion Token、工具链、路由专家角色与异常追踪）"""
+    """Agent LLM 调用可观测性日志表（Trace ID、TTFT 首字延迟、成本、嵌套 Span 与专家路由追踪）"""
     __tablename__ = "llm_call_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trace_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     thread_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     model: Mapped[str] = mapped_column(String(64), nullable=False)
     agent_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    ttft_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 6), nullable=True)
     tool_calls_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    spans_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="success", nullable=False)  # success | error
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

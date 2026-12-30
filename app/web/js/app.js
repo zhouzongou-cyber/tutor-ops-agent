@@ -1,4 +1,4 @@
-import { apiRequest, getCurrentRole, refreshPendingDraftBadge, setCurrentRole } from "./api.js";
+import { apiRequest, getAuthToken, getCurrentRole, loginAsRole, refreshPendingDraftBadge } from "./api.js";
 import { closeModal, showToast } from "./utils.js";
 import { renderAssistantView } from "./views/assistant.js";
 import { renderScheduleView } from "./views/schedule.js";
@@ -9,33 +9,33 @@ import { renderObservabilityView } from "./views/observability.js";
 
 const VIEW_META = {
   assistant: {
-    title: "AI 教务助手",
-    subtitle: "LangGraph Supervisor 多智能体 · 混合检索 RAG · SSE 实时推理流 · HITL 草案审批",
+    title: "教务助手",
+    subtitle: "分域工具路由 · 混合检索 RAG · OWASP 安全护栏 · HITL 人工审批",
     render: renderAssistantView,
   },
   schedule: {
-    title: "教室排课看板",
-    subtitle: "4 套房教室 × 5 个标准槽位（午/晚饭禁排带） · PostgreSQL GiST 防撞 · OR-Tools 智能批量排课",
+    title: "排课看板",
+    subtitle: "4 套房教室 × 5 槽位 · PostgreSQL GiST 防撞 · OR-Tools 批量求解与 CSV 导出",
     render: renderScheduleView,
   },
   resources: {
-    title: "资源与人员管理台",
-    subtitle: "教室资产动态配置 · 兼职阶梯/专业固定课酬策略 · 学生档案管理",
+    title: "教室与人员",
+    subtitle: "教室资产配置 · 兼职阶梯 / 专业固定课酬策略 · 学生档案维护",
     render: renderResourcesView,
   },
   finance: {
-    title: "财务与补进度中心",
-    subtitle: "Decimal 双边精确结算 · 家长微信对账单 · 账单收款与红冲作废 (Void) · 待补进度追踪",
+    title: "财务与补进度",
+    subtitle: "Decimal 精确结算 · 家长微信对账单 · 账单收款与红冲作废 · 待补进度追踪",
     render: renderFinanceView,
   },
   knowledge: {
-    title: "制度知识库 (RAG) & MCP 生态",
-    subtitle: "Markdown 结构化切片 · Dense + BM25 + RRF 混合检索 · 标准 MCP Server · Multi-Agent 路由矩阵",
+    title: "制度库与 MCP",
+    subtitle: "Markdown 切片 · 混合检索与拒答门控 · Streamable HTTP MCP (/mcp)",
     render: renderKnowledgeView,
   },
   observability: {
-    title: "审计与 Agent 监控面板",
-    subtitle: "LLM 推理延迟与 Token 消耗 · Tool 调用分布 · RBAC 权限拦截与操作审计日志",
+    title: "观测与审计",
+    subtitle: "TTFT 首字延迟 · P95 耗时 · 预估成本 · 专家路由分布与 RBAC 安全审计",
     render: renderObservabilityView,
   },
 };
@@ -61,10 +61,16 @@ export function switchView(viewKey) {
   refreshPendingDraftBadge();
 }
 
-function syncRoleUI() {
+export function syncRoleUI() {
   const role = getCurrentRole();
   document.getElementById("role-btn-admin")?.classList.toggle("active", role === "admin");
   document.getElementById("role-btn-teacher")?.classList.toggle("active", role === "teacher");
+  const authPill = document.getElementById("auth-method-pill");
+  if (authPill) {
+    const hasJwt = Boolean(getAuthToken());
+    authPill.textContent = hasJwt ? "JWT Bearer" : "Header 兼容";
+    authPill.classList.toggle("jwt-active", hasJwt);
+  }
 }
 
 function initGlobalEvents() {
@@ -73,15 +79,16 @@ function initGlobalEvents() {
   });
 
   document.querySelectorAll(".role-switcher .role-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const nextRole = btn.dataset.role;
-      if (nextRole === getCurrentRole()) return;
-      setCurrentRole(nextRole);
+      if (nextRole === getCurrentRole() && getAuthToken()) return;
+      const res = await loginAsRole(nextRole);
       syncRoleUI();
+      const tag = res.auth_method === "jwt" ? "已签发新 JWT" : "兼容模式";
       if (nextRole === "teacher") {
-        showToast("已切换为「任课老师」视角 (X-User-Role: teacher)：可查课表/点名/报修/对话，管理与财务写操作将被 403 拦截", "warning", 4500);
+        showToast(`已切换为「任课老师」身份（${tag}）：管理与财务敏感写操作将触发 403 拦截并写入审计台账`, "warning", 4400);
       } else {
-        showToast("已切换为「管理员 (姑姑)」视角 (X-User-Role: admin)：拥有全量审批、排课与财务结算权限", "success", 3200);
+        showToast(`已切换为「管理员 (姑姑)」身份（${tag}）：具备全量排课、审批与财务结算权限`, "success", 3200);
       }
       if (activeViewKey === "observability") {
         switchView("observability");
@@ -105,11 +112,13 @@ async function checkHealth() {
     const res = await apiRequest("/health", { silentError: true });
     if (res.database === "offline") {
       dot?.classList.remove("online");
-      if (txt) txt.textContent = "PG16 未连接 (请开 Docker)";
+      if (txt) txt.textContent = "PG16 未连接（请启动 Docker）";
       showToast("检测到本地 PostgreSQL (5432) 未启动：请先打开 Docker Desktop 并运行 docker compose up -d", "warning", 6000);
     } else {
       dot?.classList.add("online");
-      if (txt) txt.textContent = "PG16 · GiST 防撞已就绪";
+      const cpTag = res.checkpointer === "postgres" ? "PG检查点" : "内存检查点";
+      const redisTag = res.redis === "online" ? "Redis7" : "本地锁";
+      if (txt) txt.textContent = `PG16 · ${cpTag} · ${redisTag}`;
     }
   } catch {
     dot?.classList.remove("online");
@@ -117,9 +126,13 @@ async function checkHealth() {
   }
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  syncRoleUI();
+document.addEventListener("DOMContentLoaded", async () => {
   initGlobalEvents();
+  // 首次加载自动通过 /api/v1/auth/login 签发真实 JWT Bearer Token
+  if (!getAuthToken()) {
+    await loginAsRole(getCurrentRole(), { silent: true });
+  }
+  syncRoleUI();
   checkHealth();
   const initialHash = window.location.hash.replace("#", "");
   switchView(VIEW_META[initialHash] ? initialHash : "assistant");
