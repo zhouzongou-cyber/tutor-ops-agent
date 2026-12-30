@@ -1,5 +1,5 @@
-import { apiRequest } from "../api.js";
-import { currentMonthRange, escapeHtml, showToast, showWechatNoticeModal } from "../utils.js";
+import { apiRequest } from "../api.js?v=4.0.1";
+import { currentMonthRange, escapeHtml, showToast, showWechatNoticeModal } from "../utils.js?v=4.0.1";
 
 let activeFinTab = "student_bills";
 

@@ -1,5 +1,5 @@
-import { apiRequest } from "../api.js";
-import { closeModal, escapeHtml, openModal, showToast } from "../utils.js";
+import { apiRequest } from "../api.js?v=4.0.1";
+import { closeModal, escapeHtml, openModal, showToast } from "../utils.js?v=4.0.1";
 
 let activeResTab = "classrooms";
 

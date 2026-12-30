@@ -1,5 +1,5 @@
-import { apiRequest } from "../api.js";
-import { escapeHtml, openModal, closeModal, showToast } from "../utils.js";
+import { apiRequest } from "../api.js?v=4.0.1";
+import { escapeHtml, openModal, closeModal, showToast } from "../utils.js?v=4.0.1";
 
 const SAMPLE_QUERIES = [
   "教室外租押金多少？提前取消怎么扣费？",

@@ -1,6 +1,6 @@
-import { apiRequest, getAuthToken, getCurrentRole, loginAsRole } from "../api.js";
-import { syncRoleUI } from "../app.js";
-import { escapeHtml, showToast } from "../utils.js";
+import { apiRequest, getAuthToken, getCurrentRole, loginAsRole } from "../api.js?v=4.0.1";
+import { syncRoleUI } from "../app.js?v=4.0.1";
+import { escapeHtml, showToast } from "../utils.js?v=4.0.1";
 
 function actionBadgeClass(action) {
   if (

@@ -1,11 +1,11 @@
-import { apiRequest, getAuthToken, getCurrentRole, loginAsRole, refreshPendingDraftBadge } from "./api.js";
-import { closeModal, showToast } from "./utils.js";
-import { renderAssistantView } from "./views/assistant.js";
-import { renderScheduleView } from "./views/schedule.js";
-import { renderResourcesView } from "./views/resources.js";
-import { renderFinanceView } from "./views/finance.js";
-import { renderKnowledgeView } from "./views/knowledge.js";
-import { renderObservabilityView } from "./views/observability.js";
+import { apiRequest, getAuthToken, getCurrentRole, loginAsRole, refreshPendingDraftBadge } from "./api.js?v=4.0.1";
+import { closeModal, showToast } from "./utils.js?v=4.0.1";
+import { renderAssistantView } from "./views/assistant.js?v=4.0.1";
+import { renderScheduleView } from "./views/schedule.js?v=4.0.1";
+import { renderResourcesView } from "./views/resources.js?v=4.0.1";
+import { renderFinanceView } from "./views/finance.js?v=4.0.1";
+import { renderKnowledgeView } from "./views/knowledge.js?v=4.0.1";
+import { renderObservabilityView } from "./views/observability.js?v=4.0.1";
 
 const VIEW_META = {
   assistant: {

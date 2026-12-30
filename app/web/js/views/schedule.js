@@ -1,4 +1,4 @@
-import { apiRequest, refreshPendingDraftBadge } from "../api.js";
+import { apiRequest, refreshPendingDraftBadge } from "../api.js?v=4.0.1";
 import {
   closeModal,
   escapeHtml,
@@ -7,8 +7,8 @@ import {
   showToast,
   showWechatNoticeModal,
   todayStr,
-} from "../utils.js";
-import { createHitlDraftCardElement } from "./assistant.js";
+} from "../utils.js?v=4.0.1";
+import { createHitlDraftCardElement } from "./assistant.js?v=4.0.1";
 
 const STANDARD_SLOTS = [
   { index: 0, start: "08:00", end: "10:00", sh: 8, eh: 10, label: "上午一", sub: "08:00-10:00" },

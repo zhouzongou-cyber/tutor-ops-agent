@@ -1,4 +1,4 @@
-import { showToast } from "./utils.js";
+import { showToast } from "./utils.js?v=4.0.1";
 
 const API_PREFIX = "/api/v1";
 const ROLE_KEY = "tutor_ops_active_role";

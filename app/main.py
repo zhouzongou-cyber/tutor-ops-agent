@@ -31,6 +31,15 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def disable_stale_static_cache(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 @app.exception_handler(TutorOpsError)
 async def tutor_ops_exception_handler(_request: Request, exc: TutorOpsError):
     return JSONResponse(
