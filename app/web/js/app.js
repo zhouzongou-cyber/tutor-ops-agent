@@ -7,16 +7,16 @@ import {
   loginWithCredentials,
   logoutSession,
   refreshPendingDraftBadge,
-} from "./api.js?v=5.0.0";
-import { initCopilot, toggleCopilotDrawer } from "./copilot.js?v=5.0.0";
-import { closeModal, showToast } from "./utils.js?v=5.0.0";
-import { renderDashboardView } from "./views/dashboard.js?v=5.0.0";
-import { renderAssistantView } from "./views/assistant.js?v=5.0.0";
-import { renderScheduleView } from "./views/schedule.js?v=5.0.0";
-import { renderResourcesView } from "./views/resources.js?v=5.0.0";
-import { renderFinanceView } from "./views/finance.js?v=5.0.0";
-import { renderKnowledgeView } from "./views/knowledge.js?v=5.0.0";
-import { renderObservabilityView } from "./views/observability.js?v=5.0.0";
+} from "./api.js?v=5.0.1";
+import { initCopilot, toggleCopilotDrawer } from "./copilot.js?v=5.0.1";
+import { closeModal, showToast } from "./utils.js?v=5.0.1";
+import { renderDashboardView } from "./views/dashboard.js?v=5.0.1";
+import { renderAssistantView } from "./views/assistant.js?v=5.0.1";
+import { renderScheduleView } from "./views/schedule.js?v=5.0.1";
+import { renderResourcesView } from "./views/resources.js?v=5.0.1";
+import { renderFinanceView } from "./views/finance.js?v=5.0.1";
+import { renderKnowledgeView } from "./views/knowledge.js?v=5.0.1";
+import { renderObservabilityView } from "./views/observability.js?v=5.0.1";
 
 const VIEW_META = {
   dashboard: {

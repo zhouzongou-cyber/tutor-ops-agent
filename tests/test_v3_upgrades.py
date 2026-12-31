@@ -519,6 +519,16 @@ def test_v4_jwt_auth_mcp_streamable_http_and_csv_export():
     assert r_me.json()["role"] == "teacher"
     assert r_me.json()["auth_method"] == "jwt"
 
+    # 验证云网关覆盖 Authorization 为 RS256 异构 Token 时，X-TutorOps-Token 依然正常验签不报错
+    foreign_rs256 = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwcm94eSJ9.sig"
+    r_gw = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {foreign_rs256}", "X-TutorOps-Token": teacher_token},
+    )
+    assert r_gw.status_code == 200
+    assert r_gw.json()["role"] == "teacher"
+    assert r_gw.json()["auth_method"] == "jwt"
+
     # 伪造/篡改 JWT 必须 401 拒绝
     r_forged = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {teacher_token}tampered"})
     assert r_forged.status_code == 401

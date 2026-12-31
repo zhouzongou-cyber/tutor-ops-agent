@@ -1,4 +1,4 @@
-import { showToast } from "./utils.js?v=5.0.0";
+import { showToast } from "./utils.js?v=5.0.1";
 
 const API_PREFIX = "/api/v1";
 const ROLE_KEY = "tutor_ops_active_role";
@@ -88,11 +88,10 @@ export function onRoleChange(fn) {
 }
 
 function buildAuthHeaders(extra = {}) {
-  const headers = { ...extra };
+  const headers = { ...extra, "X-User-Role": currentRole };
   if (accessToken) {
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  } else {
-    headers["X-User-Role"] = currentRole;
+    // 使用专用头传递 HS256 JWT，避免阿里云魔搭等云网关覆盖标准 Authorization 请求头
+    headers["X-TutorOps-Token"] = accessToken;
   }
   return headers;
 }

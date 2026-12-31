@@ -1,4 +1,4 @@
-import { apiRequest, getCurrentRole, refreshPendingDraftBadge, setCurrentRole, streamAgentChat } from "../api.js?v=5.0.0";
+import { apiRequest, getCurrentRole, refreshPendingDraftBadge, setCurrentRole, streamAgentChat } from "../api.js?v=5.0.1";
 import {
   actionTypeLabel,
   escapeHtml,
@@ -6,7 +6,7 @@ import {
   renderMarkdown,
   showToast,
   showWechatNoticeModal,
-} from "../utils.js?v=5.0.0";
+} from "../utils.js?v=5.0.1";
 
 let activeThreadId = localStorage.getItem("tutor_ops_thread_id") || `thread-${Math.random().toString(36).slice(2, 8)}`;
 let abortController = null;

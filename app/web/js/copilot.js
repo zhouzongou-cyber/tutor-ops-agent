@@ -1,6 +1,6 @@
-import { apiRequest, refreshPendingDraftBadge, streamAgentChat } from "./api.js?v=5.0.0";
-import { escapeHtml, renderMarkdown, showToast } from "./utils.js?v=5.0.0";
-import { createHitlDraftCardElement } from "./views/assistant.js?v=5.0.0";
+import { apiRequest, refreshPendingDraftBadge, streamAgentChat } from "./api.js?v=5.0.1";
+import { escapeHtml, renderMarkdown, showToast } from "./utils.js?v=5.0.1";
+import { createHitlDraftCardElement } from "./views/assistant.js?v=5.0.1";
 
 const QUICK_PROMPTS = [
   { tag: "智能查房", prompt: "查一下今天有哪些带投屏或者能坐10人的空教室" },

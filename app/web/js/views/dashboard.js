@@ -1,7 +1,7 @@
-import { apiRequest, refreshPendingDraftBadge } from "../api.js?v=5.0.0";
-import { sendCopilotPrompt } from "../copilot.js?v=5.0.0";
-import { escapeHtml } from "../utils.js?v=5.0.0";
-import { createHitlDraftCardElement } from "./assistant.js?v=5.0.0";
+import { apiRequest, refreshPendingDraftBadge } from "../api.js?v=5.0.1";
+import { sendCopilotPrompt } from "../copilot.js?v=5.0.1";
+import { escapeHtml } from "../utils.js?v=5.0.1";
+import { createHitlDraftCardElement } from "./assistant.js?v=5.0.1";
 
 export async function renderDashboardView(container, { switchView } = {}) {
   container.innerHTML = `<div class="page-pad"><div style="color:var(--text-muted);padding:32px;text-align:center;">正在加载今日教务经营数据...</div></div>`;

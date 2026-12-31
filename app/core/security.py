@@ -136,21 +136,22 @@ def authenticate_user(username: str, password: str) -> ActorContext:
 
 
 def get_current_actor(
+    x_tutorops_token: str | None = Header(default=None, alias="X-TutorOps-Token"),
     authorization: str | None = Header(default=None, alias="Authorization"),
     x_user_role: str | None = Header(default=None, alias="X-User-Role"),
     x_actor_name: str | None = Header(default=None, alias="X-Actor-Name"),
 ) -> ActorContext:
     """
-    双模式安全身份解析：
-    1. 若请求携带 Authorization: Bearer <jwt>，优先严格验签并返回 JWT 声明身份
-    2. 若未携带 Token 且开启 AUTH_STRICT_JWT=true，直接返回 401 拒绝访问
-    3. 开发/CI 兼容模式下允许通过 X-User-Role (admin/teacher) 切换演示视角
+    云网关兼容的双模式安全身份解析：
+    1. 优先校验专用头 X-TutorOps-Token（防阿里云魔搭/云函数网关覆盖标准 Authorization 头）
+    2. 其次校验标准 Authorization: Bearer <jwt>；若为云平台网关注入的非 HS256 异构 Token 且未开启严格模式，平滑跳过防误伤
+    3. 未携带有效 Token 且开启 AUTH_STRICT_JWT=true 时返回 401；兼容模式下回退至 X-User-Role
     """
-    if authorization and authorization.strip():
-        parts = authorization.strip().split(" ", 1)
-        if len(parts) != 2 or parts[0].lower() != "bearer":
-            raise AuthenticationError("Authorization 请求头必须采用 Bearer <token> 格式")
-        claims = decode_access_token(parts[1])
+    if x_tutorops_token and x_tutorops_token.strip():
+        raw_tok = x_tutorops_token.strip()
+        if raw_tok.lower().startswith("bearer "):
+            raw_tok = raw_tok.split(" ", 1)[1].strip()
+        claims = decode_access_token(raw_tok)
         return ActorContext(
             role=str(claims["role"]).lower(),
             name=str(claims.get("name") or claims["role"]),
@@ -158,6 +159,30 @@ def get_current_actor(
             tenant_id=str(claims.get("tenant_id") or "default"),
             auth_method="jwt",
         )
+
+    if authorization and authorization.strip():
+        parts = authorization.strip().split(" ", 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            raise AuthenticationError("Authorization 请求头必须采用 Bearer <token> 格式")
+        raw_bearer = parts[1].strip()
+        # 兼容魔搭创空间等云网关自动注入的 RS256/ES256 平台 Token：仅在非严格模式下忽略异构网关头
+        is_foreign_proxy_jwt = False
+        if not settings.auth_strict_jwt and raw_bearer.count(".") == 2:
+            try:
+                hdr = json.loads(_b64url_decode(raw_bearer.split(".")[0]).decode("utf-8"))
+                if hdr.get("alg") and hdr.get("alg") != "HS256":
+                    is_foreign_proxy_jwt = True
+            except Exception:
+                pass
+        if not is_foreign_proxy_jwt:
+            claims = decode_access_token(raw_bearer)
+            return ActorContext(
+                role=str(claims["role"]).lower(),
+                name=str(claims.get("name") or claims["role"]),
+                username=str(claims.get("sub") or claims["role"]),
+                tenant_id=str(claims.get("tenant_id") or "default"),
+                auth_method="jwt",
+            )
 
     if settings.auth_strict_jwt:
         raise AuthenticationError("当前服务已启用严格 JWT 认证，请先调用 /api/v1/auth/login 获取 Bearer Token")
